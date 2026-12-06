@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/navid/outbox-go"
 )
 
@@ -25,8 +25,17 @@ type Config struct {
 	TableName string
 }
 
-// NewStore creates a new MySQL store
+// NewStore creates a new MySQL store. The DSN must enable parseTime so
+// TIMESTAMP columns scan into time.Time.
 func NewStore(cfg *Config) (*Store, error) {
+	dsnCfg, err := mysqldriver.ParseDSN(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("invalid DSN: %w", err)
+	}
+	if !dsnCfg.ParseTime {
+		return nil, fmt.Errorf("DSN must set parseTime=true so timestamps scan into time.Time")
+	}
+
 	db, err := sql.Open("mysql", cfg.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)

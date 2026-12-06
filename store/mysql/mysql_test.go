@@ -69,6 +69,15 @@ func mustSave(t *testing.T, store *Store, msg *outbox.Message) {
 	}
 }
 
+func TestNewStore_RequiresParseTime(t *testing.T) {
+	// A DSN without parseTime=true must be rejected up front rather than
+	// failing later when scanning TIMESTAMP into time.Time.
+	dsn := "root:password@tcp(localhost:3306)/outbox_test" // no parseTime
+	if _, err := NewStore(&Config{DSN: dsn, TableName: "outbox_test"}); err == nil {
+		t.Error("Expected error for DSN without parseTime=true")
+	}
+}
+
 func TestStore_Save(t *testing.T) {
 	store := setupTestDB(t)
 	defer cleanupTestDB(t, store)

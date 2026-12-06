@@ -142,10 +142,11 @@ type Config struct {
     CleanupAfter    time.Duration // delete processed messages older than (default 24h)
     Workers         int           // concurrent workers (default 1)
     ClaimLease      time.Duration // reclaim a claim idle this long (default 60s)
+    PublishTimeout  time.Duration // bound a single publish (default 30s; must be < ClaimLease)
 }
 ```
 
-`ClaimLease` must exceed your worst-case publish duration. If a publish legitimately takes longer than the lease, another worker may reclaim and republish the message (a duplicate — safe with idempotent consumers).
+`ClaimLease` must exceed your worst-case publish duration. If a publish legitimately takes longer than the lease, another worker may reclaim and republish the message (a duplicate — safe with idempotent consumers). `PublishTimeout` bounds each publish attempt; keep it below `ClaimLease`.
 
 ## Database schema
 

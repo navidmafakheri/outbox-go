@@ -29,6 +29,11 @@ type Config struct {
 	// before another worker may reclaim it (crash recovery). Must exceed
 	// the worst-case publish duration.
 	ClaimLease time.Duration
+
+	// PublishTimeout bounds a single publish attempt. A publish that exceeds
+	// it is treated as a failure and retried. Must be less than ClaimLease so
+	// a slow publish does not let the claim expire mid-flight.
+	PublishTimeout time.Duration
 }
 
 // DefaultConfig returns a default configuration
@@ -42,6 +47,7 @@ func DefaultConfig() *Config {
 		CleanupAfter:    24 * time.Hour,
 		Workers:         1,
 		ClaimLease:      60 * time.Second,
+		PublishTimeout:  30 * time.Second,
 	}
 }
 
@@ -63,6 +69,12 @@ func (c *Config) Validate() error {
 		return ErrInvalidConfig
 	}
 	if c.ClaimLease <= 0 {
+		return ErrInvalidConfig
+	}
+	if c.PublishTimeout <= 0 {
+		return ErrInvalidConfig
+	}
+	if c.PublishTimeout >= c.ClaimLease {
 		return ErrInvalidConfig
 	}
 	return nil

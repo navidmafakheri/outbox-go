@@ -196,7 +196,13 @@ func (p *Processor) observeBacklog(ctx context.Context) {
 }
 
 func (p *Processor) processMessage(ctx context.Context, workerID int, token string, msg *outbox.Message) error {
-	if err := p.publisher.Publish(ctx, msg); err != nil {
+	// Bound the publish so a hung broker can't stall the worker past the
+	// claim lease. The timeout is independent of the worker's ctx, which may
+	// be canceled at shutdown while we still want the attempt to finish.
+	pubCtx, cancel := context.WithTimeout(context.Background(), p.config.PublishTimeout)
+	defer cancel()
+
+	if err := p.publisher.Publish(pubCtx, msg); err != nil {
 		p.metrics.MessageFailed()
 
 		retryCount := msg.RetryCount + 1

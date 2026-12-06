@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 )
 
@@ -103,19 +104,32 @@ func NewOutboxService(store Store) *OutboxService {
 	return &OutboxService{store: store}
 }
 
-// Save saves a message to the outbox
+// Save saves a message to the outbox. The message must have an EventType and
+// a non-empty Payload; otherwise ErrInvalidMessage is returned.
 func (s *OutboxService) Save(ctx context.Context, msg *Message) error {
-	prepare(msg)
+	if err := prepare(msg); err != nil {
+		return err
+	}
 	return s.store.Save(ctx, msg)
 }
 
-// SaveInTx saves a message to the outbox within a transaction
+// SaveInTx saves a message to the outbox within a transaction. The message
+// must have an EventType and a non-empty Payload; otherwise
+// ErrInvalidMessage is returned.
 func (s *OutboxService) SaveInTx(ctx context.Context, tx *sql.Tx, msg *Message) error {
-	prepare(msg)
+	if err := prepare(msg); err != nil {
+		return err
+	}
 	return s.store.SaveInTx(ctx, tx, msg)
 }
 
-func prepare(msg *Message) {
+func prepare(msg *Message) error {
+	if msg.EventType == "" {
+		return fmt.Errorf("%w: EventType is required", ErrInvalidMessage)
+	}
+	if len(msg.Payload) == 0 {
+		return fmt.Errorf("%w: Payload is required", ErrInvalidMessage)
+	}
 	if msg.ID == "" {
 		msg.ID = generateID()
 	}
@@ -128,6 +142,7 @@ func prepare(msg *Message) {
 	if msg.Status == "" {
 		msg.Status = MessageStatusPending
 	}
+	return nil
 }
 
 // Metrics receives observability events from the processor. Implementations

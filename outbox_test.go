@@ -2,6 +2,7 @@ package outbox_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -63,6 +64,32 @@ func eventually(t *testing.T, timeout time.Duration, what string, cond func() bo
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("Timed out waiting for: %s", what)
+}
+
+func TestOutboxService_Save_Validation(t *testing.T) {
+	store := mock.NewStore()
+	service := outbox.NewOutboxService(store)
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		msg  *outbox.Message
+	}{
+		{"missing EventType", &outbox.Message{AggregateID: "a", Payload: []byte(`{}`)}},
+		{"empty Payload", &outbox.Message{AggregateID: "a", EventType: "e"}},
+		{"nil Payload", &outbox.Message{AggregateID: "a", EventType: "e", Payload: nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := service.Save(ctx, tc.msg); !errors.Is(err, outbox.ErrInvalidMessage) {
+				t.Errorf("Expected ErrInvalidMessage, got %v", err)
+			}
+		})
+	}
+
+	if n := len(store.GetAll()); n != 0 {
+		t.Errorf("Invalid messages must not be stored, found %d", n)
+	}
 }
 
 func TestProcessor_ProcessMessage(t *testing.T) {
@@ -362,6 +389,44 @@ func TestProcessor_RunBlocksUntilCancel(t *testing.T) {
 	}
 }
 
+func TestProcessor_PublishTimeout(t *testing.T) {
+	store := mock.NewStore()
+	publisher := mock.NewPublisher()
+	// Block until the publish context is canceled (simulates a hung broker).
+	publisher.SetPublishCallback(func(msg *outbox.Message) error {
+		return context.DeadlineExceeded
+	})
+
+	if err := store.Save(context.Background(), &outbox.Message{
+		ID: "slow-1", EventType: "test.event", Payload: []byte(`{}`),
+		Status: outbox.MessageStatusPending, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	cfg := testConfig()
+	cfg.PublishTimeout = 50 * time.Millisecond
+	cfg.ClaimLease = time.Second
+
+	proc, err := processor.NewProcessor(store, publisher, cfg)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer proc.Stop()
+
+	// The publish failure must be recorded as a retry, not a success.
+	eventually(t, 3*time.Second, "publish failure recorded as retry", func() bool {
+		all := store.GetAll()
+		return len(all) == 1 && all[0].RetryCount >= 1
+	})
+	if n := len(publisher.GetPublished()); n != 0 {
+		t.Errorf("Expected no confirmed publishes, got %d", n)
+	}
+}
+
 func TestProcessor_InvalidConfig(t *testing.T) {
 	store := mock.NewStore()
 	publisher := mock.NewPublisher()
@@ -376,6 +441,12 @@ func TestProcessor_InvalidConfig(t *testing.T) {
 	cfg.ClaimLease = 0
 	if _, err := processor.NewProcessor(store, publisher, cfg); err == nil {
 		t.Error("Expected error for ClaimLease=0")
+	}
+
+	cfg = testConfig()
+	cfg.PublishTimeout = cfg.ClaimLease
+	if _, err := processor.NewProcessor(store, publisher, cfg); err == nil {
+		t.Error("Expected error for PublishTimeout >= ClaimLease")
 	}
 }
 
