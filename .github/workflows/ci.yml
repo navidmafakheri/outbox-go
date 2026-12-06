@@ -33,13 +33,6 @@ jobs:
       - name: Run unit tests
         run: go test -v -race ./...
 
-      - name: Run integration tests
-        run: |
-          docker-compose up -d
-          sleep 10
-          go test -v -tags=integration ./...
-          docker-compose down
-
       - name: Run linter
         uses: golangci/golangci-lint-action@v4
         with:
@@ -54,6 +47,49 @@ jobs:
             gofmt -l .
             exit 1
           fi
+
+  integration:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: password
+          MYSQL_DATABASE: outbox_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      rabbitmq:
+        image: rabbitmq:3-management
+        ports:
+          - 5672:5672
+          - 15672:15672
+        env:
+          RABBITMQ_DEFAULT_USER: guest
+          RABBITMQ_DEFAULT_PASS: guest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: go mod download
+
+      - name: Run integration tests
+        run: go test -v -tags=integration ./...
+        env:
+          DB_DSN: root:password@tcp(localhost:3306)/outbox_test?parseTime=true
+          RABBIT_URL: amqp://guest:guest@localhost:5672/
 
   build:
     name: Build
