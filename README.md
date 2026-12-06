@@ -18,7 +18,7 @@ A simple and extensible Go library for implementing the Outbox pattern with MySQ
 ## Installation
 
 ```bash
-go get github.com/navid/outbox-go
+go get github.com/navidmafakheri/outbox-go
 ```
 
 ## Quick Start
