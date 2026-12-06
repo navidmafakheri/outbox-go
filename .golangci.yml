@@ -1,11 +1,9 @@
-# golangci-lint configuration (v2).
+# golangci-lint configuration (v1 format, compatible with v1.64+).
 #
-# errcheck is excluded for deferred Close/Rollback cleanup: checking the
-# error of a deferred close adds noise without improving safety (the
-# operation already happened; the close is best-effort). All other errcheck
-# findings still apply.
-version: "2"
-
+# errcheck is excluded for deferred Close/Rollback cleanup and for test
+# files: checking the error of a deferred close adds noise without improving
+# safety (the operation already happened; the close is best-effort). All
+# other errcheck findings still apply.
 linters:
   enable:
     - errcheck
@@ -13,17 +11,14 @@ linters:
     - ineffassign
     - staticcheck
     - unused
-  exclusions:
-    rules:
-      # Test files: allow unchecked cleanup calls.
-      - path: _test\.go
-        linters:
-          - errcheck
-      # Deferred cleanup: defer x.Close() / defer tx.Rollback()
-      - source: "defer .*\\.(Close|Rollback)\\(\\)"
-        linters:
-          - errcheck
 
-formatters:
-  enable:
-    - gofmt
+issues:
+  exclude-rules:
+    # Test files: allow unchecked cleanup calls.
+    - path: _test\.go
+      linters:
+        - errcheck
+    # Deferred cleanup: defer x.Close() / defer tx.Rollback()
+    - source: "defer .*\\.(Close|Rollback)\\(\\)"
+      linters:
+        - errcheck
