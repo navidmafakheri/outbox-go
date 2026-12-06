@@ -4,12 +4,14 @@ package mysql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/navid/outbox-go"
 )
 
@@ -163,6 +165,27 @@ func TestStore_SaveInTx_CommitAndRollback(t *testing.T) {
 	}
 	if len(claimed) != 1 || claimed[0].ID != "tx-commit" {
 		t.Fatalf("Expected [tx-commit] after commit, got %v", claimed)
+	}
+}
+
+func TestIsRetryableLockError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"deadlock 1213", &mysqldriver.MySQLError{Number: 1213}, true},
+		{"lock wait timeout 1205", &mysqldriver.MySQLError{Number: 1205}, true},
+		{"duplicate key 1062", &mysqldriver.MySQLError{Number: 1062}, false},
+		{"other error", errors.New("connection refused"), false},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isRetryableLockError(tc.err); got != tc.want {
+				t.Errorf("isRetryableLockError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 

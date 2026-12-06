@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -172,7 +173,43 @@ func (s *Store) save(ctx context.Context, exec executor, msg *outbox.Message) er
 // concurrent claimant blocks on the locked rows, re-evaluates the predicate
 // after this transaction commits (finding them freshly claimed), and never
 // receives the same message.
+//
+// Under high contention concurrent claim UPDATEs can deadlock (MySQL error
+// 1213) or hit a lock-wait timeout (1205); both are transient and the
+// transaction is rolled back, so the claim is retried a few times.
 func (s *Store) ClaimBatch(ctx context.Context, token string, limit int, lease time.Duration) ([]*outbox.Message, error) {
+	const maxAttempts = 4
+	var err error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var messages []*outbox.Message
+		messages, err = s.claimBatchOnce(ctx, token, limit, lease)
+		if err == nil {
+			return messages, nil
+		}
+		if !isRetryableLockError(err) {
+			return nil, err
+		}
+		// Back off briefly before retrying a deadlocked/lock-wait claim.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 5 * time.Millisecond):
+		}
+	}
+	return nil, fmt.Errorf("failed to claim messages after %d attempts: %w", maxAttempts, err)
+}
+
+// isRetryableLockError reports whether err is a transient InnoDB lock error
+// (deadlock or lock-wait timeout) that is safe to retry.
+func isRetryableLockError(err error) bool {
+	var mysqlErr *mysqldriver.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1213 || mysqlErr.Number == 1205
+	}
+	return false
+}
+
+func (s *Store) claimBatchOnce(ctx context.Context, token string, limit int, lease time.Duration) ([]*outbox.Message, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin claim transaction: %w", err)
@@ -195,7 +232,9 @@ func (s *Store) ClaimBatch(ctx context.Context, token string, limit int, lease t
 		limit,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to claim messages: %w", err)
+		// Return the raw error so isRetryableLockError can inspect the
+		// MySQL error number for deadlock/lock-wait retries.
+		return nil, err
 	}
 
 	affected, err := res.RowsAffected()
