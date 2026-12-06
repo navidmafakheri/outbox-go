@@ -110,6 +110,8 @@ jobs:
   coverage:
     name: Coverage Report
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # to push the coverage badge to the badges branch
     services:
       mysql:
         image: mysql:8.0
@@ -151,6 +153,9 @@ jobs:
       - name: Report coverage to job summary
         run: |
           total=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}')
+          pct=${total%\%}
+          echo "TOTAL=$total" >> "$GITHUB_ENV"
+          echo "TOTAL_PCT=$pct" >> "$GITHUB_ENV"
           echo "### Test coverage" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "**${total}** of statements covered" >> "$GITHUB_STEP_SUMMARY"
@@ -166,3 +171,27 @@ jobs:
           name: coverage-report
           path: coverage.out
           retention-days: 14
+
+      - name: Publish coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          color=red
+          if [ "$(echo "$TOTAL_PCT >= 80" | bc)" -eq 1 ]; then color=brightgreen;
+          elif [ "$(echo "$TOTAL_PCT >= 60" | bc)" -eq 1 ]; then color=green;
+          elif [ "$(echo "$TOTAL_PCT >= 40" | bc)" -eq 1 ]; then color=yellow; fi
+
+          mkdir -p /tmp/badge
+          printf '{\n  "schemaVersion": 1,\n  "label": "coverage",\n  "message": "%s",\n  "color": "%s"\n}\n' "$TOTAL" "$color" > /tmp/badge/coverage-badge.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin badges 2>/dev/null; then
+            git checkout badges
+          else
+            git checkout --orphan badges
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp /tmp/badge/coverage-badge.json coverage-badge.json
+          git add coverage-badge.json
+          git commit -m "chore: update coverage badge (${TOTAL})" || echo "no change"
+          git push origin badges
