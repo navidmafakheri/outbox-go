@@ -76,8 +76,9 @@ func main() {
 		log.Fatalf("Failed to create processor: %v", err)
 	}
 
-	// Metrics default to a no-op; implement outbox.Metrics to export them
-	// (e.g. to Prometheus). proc.SetMetrics(&MyMetrics{})
+	// Observability defaults to a no-op; pass an outbox.Observer via
+	// proc.SetObserver to export signals (e.g. the Prometheus adapter in
+	// observability/prometheus). See examples/observability.
 
 	// Start processor in background
 	if err := proc.Start(ctx); err != nil {

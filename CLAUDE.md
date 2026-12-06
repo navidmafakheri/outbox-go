@@ -18,9 +18,9 @@ A Go library (not an application) implementing the transactional outbox pattern:
 
 ## Architecture
 
-Delivery is **at-least-once**: a message leaves the outbox only after the broker confirms it; consumers must be idempotent. Root-level interfaces in `outbox.go` (`Store`, `Publisher`, `Metrics`) decouple everything — concrete implementations live in subpackages and are injected.
+Delivery is **at-least-once**: a message leaves the outbox only after the broker confirms it; consumers must be idempotent. Root-level interfaces in `outbox.go` (`Store`, `Publisher`, `Observer`) decouple everything — concrete implementations live in subpackages and are injected.
 
-- `outbox.go` — `Message`, `MessageStatus` (pending → processing → processed | failed | dead), `Store` + `Publisher` + `Observer` interfaces, `OutboxService` (write side: `Save` / `SaveInTx` inside a caller-managed `*sql.Tx`; validates EventType + Payload; emits `MessageEnqueued`). `Metrics` is the deprecated legacy interface.
+- `outbox.go` — `Message`, `MessageStatus` (pending → processing → processed | failed | dead), `Store` + `Publisher` + `Observer` interfaces, `OutboxService` (write side: `Save` / `SaveInTx` inside a caller-managed `*sql.Tx`; validates EventType + Payload; emits `MessageEnqueued`).
 - `config.go` — processor `Config` + `DefaultConfig()` + `Validate()` (called by `NewProcessor`)
 - `processor/processor.go` — read side: N worker goroutines. Per batch: `ClaimBatch` (unique token) → per message `Publish` (bounded by `PublishTimeout`) → `Complete`/`Fail`. Exponential backoff **with jitter** from failure time; exhausted messages go `dead`. A cleanup goroutine deletes processed messages older than `CleanupAfter`. Lifecycle: `Run(ctx)` blocks until cancel; `Start`/`Stop` (idempotent, restart-safe). Emits via `Observer` (`SetObserver`).
 - `store/mysql/mysql.go` — MySQL store. `ClaimBatch` atomically claims due messages in a transaction (`UPDATE ... SET claim_token` + read-back by token) and retries on deadlock (1213) / lock-wait timeout (1205). `Complete`/`Fail` are token-predicated (`ErrClaimLost`). `CreateTable` auto-creates the table; reference schema in `store/mysql/schema.sql`.

@@ -205,22 +205,3 @@ func (NopObserver) MessageDeadLettered()                  {}
 func (NopObserver) ClaimLost()                            {}
 func (NopObserver) InFlightChanged(int)                   {}
 func (NopObserver) BacklogObserved(int, time.Duration)    {}
-
-// Metrics is the legacy observability interface, retained for backward
-// compatibility. Deprecated: use Observer.
-type Metrics interface {
-	RecordProcessed(workerID int)
-	RecordFailed(workerID int, err error)
-	RecordPublished()
-	RecordBacklog(count int)
-	RecordRetry()
-}
-
-// NopMetrics is a no-op metrics implementation. Deprecated: use NopObserver.
-type NopMetrics struct{}
-
-func (n *NopMetrics) RecordProcessed(workerID int)         {}
-func (n *NopMetrics) RecordFailed(workerID int, err error) {}
-func (n *NopMetrics) RecordPublished()                     {}
-func (n *NopMetrics) RecordBacklog(count int)              {}
-func (n *NopMetrics) RecordRetry()                         {}
