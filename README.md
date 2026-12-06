@@ -1,6 +1,6 @@
 # Outbox Pattern Library for Go
 
-[![CI](https://github.com/navidmafakheri/outbox-go/actions/workflows/ci.yml/badge.svg)](https://github.com/navidmafakheri/outbox-go/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/navidmafakheri/outbox-go/ci.yml?branch=main)](https://github.com/navidmafakheri/outbox-go/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/navidmafakheri/outbox-go/badges/coverage-badge.json)](https://github.com/navidmafakheri/outbox-go/actions/workflows/ci.yml)
 
 A small Go library for implementing the transactional outbox pattern with MySQL/MariaDB as the store and RabbitMQ as the publisher.
