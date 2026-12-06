@@ -30,9 +30,9 @@ import (
     "context"
     "time"
 
-    "github.com/navid/outbox-go"
-    "github.com/navid/outbox-go/store/mysql"
-    "github.com/navid/outbox-go/publisher/rabbitmq"
+    "github.com/navidmafakheri/outbox-go"
+    "github.com/navidmafakheri/outbox-go/store/mysql"
+    "github.com/navidmafakheri/outbox-go/publisher/rabbitmq"
 )
 
 // Create MySQL store
@@ -107,7 +107,7 @@ err := outboxService.Save(context.Background(), msg)
 ### 5. Setup and Start Processor
 
 ```go
-import "github.com/navid/outbox-go/processor"
+import "github.com/navidmafakheri/outbox-go/processor"
 
 // Configure processor
 config := outbox.DefaultConfig()
