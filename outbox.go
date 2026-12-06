@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -13,8 +14,9 @@ type Message struct {
 	Payload     []byte
 	Metadata    map[string]string
 	CreatedAt   time.Time
+	AvailableAt time.Time
+	ClaimedAt   *time.Time
 	ProcessedAt *time.Time
-	ScheduledAt *time.Time
 	Status      MessageStatus
 	RetryCount  int
 	LastError   string
@@ -24,10 +26,18 @@ type Message struct {
 type MessageStatus string
 
 const (
-	MessageStatusPending    MessageStatus = "pending"
+	// MessageStatusPending means the message is waiting to be claimed.
+	MessageStatusPending MessageStatus = "pending"
+	// MessageStatusProcessing means the message is claimed by a worker.
 	MessageStatusProcessing MessageStatus = "processing"
-	MessageStatusProcessed  MessageStatus = "processed"
-	MessageStatusFailed     MessageStatus = "failed"
+	// MessageStatusFailed means the last publish attempt failed; the message
+	// becomes claimable again once AvailableAt is reached.
+	MessageStatusFailed MessageStatus = "failed"
+	// MessageStatusProcessed means the message was published and confirmed.
+	MessageStatusProcessed MessageStatus = "processed"
+	// MessageStatusDead means the message exhausted its retries. It is never
+	// claimed again unless Replay is called.
+	MessageStatusDead MessageStatus = "dead"
 )
 
 // Store is the interface for storing and retrieving outbox messages
@@ -35,20 +45,30 @@ type Store interface {
 	// Save stores a new message in the outbox
 	Save(ctx context.Context, msg *Message) error
 
-	// SaveInTx stores a new message within an existing transaction
-	SaveInTx(ctx context.Context, tx interface{}, msg *Message) error
+	// SaveInTx stores a new message within an existing transaction.
+	// The message is committed or rolled back together with the caller's
+	// business changes.
+	SaveInTx(ctx context.Context, tx *sql.Tx, msg *Message) error
 
-	// GetPending retrieves pending messages with limit
-	GetPending(ctx context.Context, limit int) ([]*Message, error)
+	// ClaimBatch atomically claims up to limit messages that are due
+	// (pending, failed past their AvailableAt, or processing with a claim
+	// older than lease) and returns exactly the rows claimed with this
+	// token. Concurrent callers never receive the same message.
+	ClaimBatch(ctx context.Context, token string, limit int, lease time.Duration) ([]*Message, error)
 
-	// MarkAsProcessing marks a message as being processed
-	MarkAsProcessing(ctx context.Context, id string) error
+	// Complete marks a claimed message as processed. Returns
+	// ErrClaimLost if the claim token no longer owns the message.
+	Complete(ctx context.Context, id, token string) error
 
-	// MarkAsProcessed marks a message as successfully processed
-	MarkAsProcessed(ctx context.Context, id string) error
+	// Fail records a failed publish attempt for a claimed message. The
+	// message becomes claimable again at retryAt, or transitions to dead
+	// when dead is true. Returns ErrClaimLost if the claim token no longer
+	// owns the message.
+	Fail(ctx context.Context, id, token string, cause error, retryAt time.Time, dead bool) error
 
-	// MarkAsFailed marks a message as failed with error details
-	MarkAsFailed(ctx context.Context, id string, err error) error
+	// Replay resets a dead message back to pending for another delivery
+	// attempt. Returns ErrMessageNotFound if no dead message has this ID.
+	Replay(ctx context.Context, id string) error
 
 	// Delete removes a processed message from the store
 	Delete(ctx context.Context, id string) error
@@ -69,54 +89,41 @@ type Publisher interface {
 	Close() error
 }
 
-// OutboxService is the main service for managing outbox messages
+// OutboxService is the write-side entry point for saving outbox messages.
 type OutboxService struct {
-	store     Store
-	publisher Publisher
+	store Store
 }
 
 // NewOutboxService creates a new outbox service
-func NewOutboxService(store Store, publisher Publisher) *OutboxService {
-	return &OutboxService{
-		store:     store,
-		publisher: publisher,
-	}
+func NewOutboxService(store Store) *OutboxService {
+	return &OutboxService{store: store}
 }
 
 // Save saves a message to the outbox
 func (s *OutboxService) Save(ctx context.Context, msg *Message) error {
-	if msg.ID == "" {
-		msg.ID = generateID()
-	}
-	if msg.CreatedAt.IsZero() {
-		msg.CreatedAt = time.Now()
-	}
-	if msg.Status == "" {
-		msg.Status = MessageStatusPending
-	}
+	prepare(msg)
 	return s.store.Save(ctx, msg)
 }
 
 // SaveInTx saves a message to the outbox within a transaction
-func (s *OutboxService) SaveInTx(ctx context.Context, tx interface{}, msg *Message) error {
+func (s *OutboxService) SaveInTx(ctx context.Context, tx *sql.Tx, msg *Message) error {
+	prepare(msg)
+	return s.store.SaveInTx(ctx, tx, msg)
+}
+
+func prepare(msg *Message) {
 	if msg.ID == "" {
 		msg.ID = generateID()
 	}
 	if msg.CreatedAt.IsZero() {
 		msg.CreatedAt = time.Now()
 	}
+	if msg.AvailableAt.IsZero() {
+		msg.AvailableAt = msg.CreatedAt
+	}
 	if msg.Status == "" {
 		msg.Status = MessageStatusPending
 	}
-	return s.store.SaveInTx(ctx, tx, msg)
-}
-
-// Close closes the service connections
-func (s *OutboxService) Close() error {
-	if err := s.publisher.Close(); err != nil {
-		return err
-	}
-	return s.store.Close()
 }
 
 // Metrics interface for tracking outbox operations

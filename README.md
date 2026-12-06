@@ -1,50 +1,50 @@
 # Outbox Pattern Library for Go
 
-A simple and extensible Go library for implementing the Outbox pattern with MySQL/MariaDB and RabbitMQ support.
+A small Go library for implementing the transactional outbox pattern with MySQL/MariaDB as the store and RabbitMQ as the publisher.
 
 ## Features
 
-- ✅ **Interface-based Design**: No dependency on specific database or message broker
-- ✅ **Transaction Support**: Save messages within the same database transaction
-- ✅ **Automatic Retry**: Automatic retry for failed messages
-- ✅ **Concurrent Processing**: Parallel processing with multiple workers
-- ✅ **Automatic Cleanup**: Automatic deletion of processed messages
-- ✅ **Graceful Shutdown**: Safe processor shutdown
-- ✅ **Extensible**: Support for additional databases and message brokers
-- ✅ **Sortable IDs**: Timestamp-based IDs for better database indexing
-- ✅ **Scheduled Delivery**: Delay message processing with `scheduled_at`
-- ✅ **Metrics**: Built-in interface for tracking metrics
+- **Transaction support**: save a message inside your business transaction — it commits or rolls back with your data
+- **At-least-once delivery**: messages are never lost; consumers must be idempotent
+- **Atomic claiming**: multiple workers and multiple application replicas never claim the same message
+- **Crash recovery**: a claim that goes stale (worker died mid-publish) is automatically reclaimed after a lease expires
+- **Retry with backoff**: failed publishes retry with exponential backoff, then move to a `dead` state for manual replay
+- **Scheduled delivery**: delay a message by setting `AvailableAt` in the future
+- **Graceful shutdown**: idempotent `Stop`, blocking `Run(ctx)`, workers finish their in-flight message
+- **Extensible**: implement `Store` or `Publisher` to add a database or broker
+
+## Delivery semantics
+
+This library provides **at-least-once** delivery. A message is removed from the outbox only after the broker confirms it. If the process crashes after publishing but before recording success, the message is reclaimed and published again. **Consumers must be idempotent** (deduplicate on the message ID, which is published as `MessageId` and the `x-message-id` header). Exactly-once delivery is not possible with this pattern and is not claimed.
 
 ## Installation
 
 ```bash
-go get github.com/navidmafakheri/outbox-go
+go get github.com/navid/outbox-go
 ```
 
-## Quick Start
+Requires Go 1.21+. Only two dependencies: `go-sql-driver/mysql` and `rabbitmq/amqp091-go`.
 
-### 1. Setup Store and Publisher
+## Quick start
+
+### 1. Store and publisher
 
 ```go
 import (
-    "context"
-    "time"
-
-    "github.com/navidmafakheri/outbox-go"
-    "github.com/navidmafakheri/outbox-go/store/mysql"
-    "github.com/navidmafakheri/outbox-go/publisher/rabbitmq"
+    "github.com/navid/outbox-go"
+    "github.com/navid/outbox-go/store/mysql"
+    "github.com/navid/outbox-go/publisher/rabbitmq"
 )
 
-// Create MySQL store
 store, err := mysql.NewStore(&mysql.Config{
     DSN:       "root:password@tcp(localhost:3306)/mydb?parseTime=true",
     TableName: "outbox",
 })
 
-// Create outbox table
-store.CreateTable(context.Background())
+// Creates the table if it doesn't exist. In production, prefer managing the
+// schema (store/mysql/schema.sql) with your migration tool.
+err = store.CreateTable(context.Background())
 
-// Create RabbitMQ publisher
 publisher, err := rabbitmq.NewPublisher(&rabbitmq.Config{
     URL:          "amqp://guest:guest@localhost:5672/",
     Exchange:     "events",
@@ -53,167 +53,116 @@ publisher, err := rabbitmq.NewPublisher(&rabbitmq.Config{
 })
 ```
 
-### 2. Save Message Without Transaction
+### 2. Save a message in a business transaction
 
 ```go
-outboxService := outbox.NewOutboxService(store, publisher)
+outboxService := outbox.NewOutboxService(store)
 
-msg := &outbox.Message{
-    AggregateID: "user-123",
-    EventType:   "user.created",
-    Payload:     []byte(`{"name": "John Doe"}`),
-    Metadata: map[string]string{
-        "source": "user-service",
-    },
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+    return err
+}
+defer tx.Rollback() // no-op after Commit
+
+if _, err := tx.ExecContext(ctx,
+    "INSERT INTO orders (id, customer_id, amount) VALUES (?, ?, ?)",
+    order.ID, order.CustomerID, order.Amount); err != nil {
+    return err
 }
 
-err := outboxService.Save(context.Background(), msg)
-```
-
-### 3. Save Message Within Transaction
-
-```go
-tx, _ := db.BeginTx(ctx, nil)
-
-// Make database changes
-_, err = tx.ExecContext(ctx, "INSERT INTO users ...")
-
-// Save event in the same transaction
-msg := &outbox.Message{
-    AggregateID: "user-456",
-    EventType:   "user.created",
+payload, _ := json.Marshal(OrderCreated{OrderID: order.ID})
+if err := outboxService.SaveInTx(ctx, tx, &outbox.Message{
+    AggregateID: order.ID,
+    EventType:   "order.created",
     Payload:     payload,
+}); err != nil {
+    return err
 }
 
-err = outboxService.SaveInTx(ctx, tx, msg)
-
-// Commit transaction
-tx.Commit()
+return tx.Commit() // business row and outbox row commit together
 ```
 
-### 4. Save Message with Scheduled Delivery
+### 3. Scheduled delivery
 
 ```go
-msg := &outbox.Message{
+err := outboxService.Save(ctx, &outbox.Message{
     AggregateID: "user-789",
     EventType:   "user.created",
     Payload:     payload,
-    ScheduledAt: time.Now().Add(5 * time.Minute), // Delay 5 minutes
-}
-
-err := outboxService.Save(context.Background(), msg)
+    AvailableAt: time.Now().Add(5 * time.Minute), // claimable in 5 minutes
+})
 ```
 
-### 5. Setup and Start Processor
+### 4. Run the processor
 
 ```go
-import "github.com/navidmafakheri/outbox-go/processor"
+import "github.com/navid/outbox-go/processor"
 
-// Configure processor
 config := outbox.DefaultConfig()
-config.PollInterval = 2 * time.Second
-config.BatchSize = 100
-config.MaxRetries = 3
 config.Workers = 4
 
-// Create and start processor
-proc := processor.NewProcessor(store, publisher, config)
-proc.Start(context.Background())
+proc, err := processor.NewProcessor(store, publisher, config)
+if err != nil {
+    log.Fatal(err) // invalid config
+}
 
-// Stop gracefully
-proc.Stop()
+// Blocks until ctx is canceled, then stops gracefully.
+if err := proc.Run(ctx); err != nil {
+    log.Fatal(err)
+}
 ```
 
-### 6. Setup Metrics
+`Start`/`Stop` are also available for manual lifecycle control. `Stop` is idempotent and safe to call concurrently; `Start` may be called again after `Stop`.
 
-```go
-// Use the no-op metrics (default) or implement your own
-type MyMetrics struct{}
+## Message lifecycle
 
-func (m *MyMetrics) RecordProcessed(workerID int)         { /* track count */ }
-func (m *MyMetrics) RecordFailed(workerID int, err error) { /* track failures */ }
-func (m *MyMetrics) RecordPublished()                     { /* track published */ }
-func (m *MyMetrics) RecordBacklog(count int)              { /* track pending */ }
-func (m *MyMetrics) RecordRetry()                         { /* track retries */ }
-
-proc.SetMetrics(&MyMetrics{})
+```
+pending ──claim──► processing ──publish ok──► processed ──(cleanup)──► deleted
+   ▲                  │
+   │                  └──publish fail──► failed (available_at = now + backoff)
+   │                                        │  retry_count >= MaxRetries
+   └────────────── replay ◄── dead ◄────────┘
 ```
 
-## Database Schema
+- **Claim**: a worker atomically claims a batch (`UPDATE ... SET claim_token` in a transaction). Exactly one worker wins each message.
+- **Complete**: only the claim's token holder can mark it `processed`. A stale token is rejected (`ErrClaimLost`).
+- **Fail**: schedules a retry at `available_at`, or moves to `dead` when retries are exhausted.
+- **Stale claim**: a `processing` row whose claim is older than `ClaimLease` is reclaimed automatically (crash recovery).
+- **Replay**: `store.Replay(ctx, id)` returns a `dead` message to `pending`.
 
-The outbox table is auto-created:
-
-```sql
-CREATE TABLE outbox (
-    id VARCHAR(255) PRIMARY KEY,
-    aggregate_id VARCHAR(255) NOT NULL,
-    event_type VARCHAR(255) NOT NULL,
-    payload LONGBLOB NOT NULL,
-    metadata JSON,
-    created_at TIMESTAMP(6) NOT NULL,
-    processed_at TIMESTAMP(6) NULL,
-    scheduled_at TIMESTAMP(6) NULL,
-    status VARCHAR(50) NOT NULL DEFAULT 'pending',
-    retry_count INT NOT NULL DEFAULT 0,
-    last_error TEXT,
-    INDEX idx_status_created (status, created_at),
-    INDEX idx_status_processed (status, processed_at),
-    INDEX idx_aggregate (aggregate_id),
-    INDEX idx_event_type (event_type)
-);
-```
-
-| Column | Description |
-|--------|-------------|
-| `id` | 128-bit sortable ID (timestamp + random) |
-| `scheduled_at` | Optional future timestamp for delayed processing |
-
-## Processor Configuration
+## Configuration
 
 ```go
 type Config struct {
-    PollInterval    time.Duration  // Polling interval (default: 1s)
-    BatchSize       int            // Messages per batch (default: 100)
-    MaxRetries      int            // Maximum retry attempts (default: 3)
-    RetryDelay      time.Duration  // Delay between retries (default: 5s)
-    CleanupInterval time.Duration  // Cleanup frequency (default: 1h)
-    CleanupAfter    time.Duration  // Delete messages older than (default: 24h)
-    Workers         int            // Concurrent workers (default: 1)
+    PollInterval    time.Duration // between polls (default 1s)
+    BatchSize       int           // messages per claim (default 100)
+    MaxRetries      int           // before a message goes dead (default 3)
+    RetryDelay      time.Duration // base backoff; doubles each retry (default 5s)
+    CleanupInterval time.Duration // between cleanup runs (default 1h; 0 disables)
+    CleanupAfter    time.Duration // delete processed messages older than (default 24h)
+    Workers         int           // concurrent workers (default 1)
+    ClaimLease      time.Duration // reclaim a claim idle this long (default 60s)
 }
 ```
 
-## Adding Database Support
+`ClaimLease` must exceed your worst-case publish duration. If a publish legitimately takes longer than the lease, another worker may reclaim and republish the message (a duplicate — safe with idempotent consumers).
 
-Implement the `Store` interface:
+## Database schema
 
-```go
-type Store interface {
-    Save(ctx context.Context, msg *Message) error
-    SaveInTx(ctx context.Context, tx interface{}, msg *Message) error
-    GetPending(ctx context.Context, limit int) ([]*Message, error)
-    MarkAsProcessing(ctx context.Context, id string) error
-    MarkAsProcessed(ctx context.Context, id string) error
-    MarkAsFailed(ctx context.Context, id string, err error) error
-    Delete(ctx context.Context, id string) error
-    DeleteOlderThan(ctx context.Context, duration time.Duration) error
-    Close() error
-}
-```
+See [`store/mysql/schema.sql`](store/mysql/schema.sql). The table is auto-created by `CreateTable`; for production, manage it with your migration tool. Key columns:
 
-## Adding Message Broker Support
+| Column | Purpose |
+|--------|---------|
+| `available_at` | when the message becomes claimable (scheduling + retry backoff) |
+| `claimed_at` / `claim_token` | claim lease and ownership for atomic, recoverable claiming |
 
-Implement the `Publisher` interface:
+## Extending
 
-```go
-type Publisher interface {
-    Publish(ctx context.Context, msg *Message) error
-    Close() error
-}
-```
+Implement `outbox.Store` for a new database or `outbox.Publisher` for a new broker. The processor depends only on these interfaces.
 
-## Complete Example
+## Example
 
-See `examples/basic/main.go` for a complete working example.
+See [`examples/basic`](examples/basic/main.go) for a complete runnable example (`make docker-up && make run-example`).
 
 ## License
 
