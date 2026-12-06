@@ -27,6 +27,11 @@ func setupTestDB(t *testing.T) *Store {
 }
 
 func cleanupTestDB(t *testing.T, store *Store) {
+	ctx := context.Background()
+	_, err := store.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+store.tableName)
+	if err != nil {
+		t.Errorf("Failed to cleanup: %v", err)
+	}
 	store.Close()
 }
 
