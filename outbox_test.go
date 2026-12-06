@@ -450,34 +450,57 @@ func TestProcessor_InvalidConfig(t *testing.T) {
 	}
 }
 
-// recordingMetrics is a test Metrics implementation that counts events.
-type recordingMetrics struct {
+// recordingObserver is a test Observer implementation that counts events.
+type recordingObserver struct {
 	mu          sync.Mutex
+	enqueued    int
 	published   int
 	failed      int
 	retried     int
 	dead        int
 	claimLost   int
+	inFlight    int
+	lastClaimed int
 	lastPending int
 	lastOldest  time.Duration
+	publishTook time.Duration
 }
 
-func (m *recordingMetrics) MessagePublished()    { m.mu.Lock(); m.published++; m.mu.Unlock() }
-func (m *recordingMetrics) MessageFailed()       { m.mu.Lock(); m.failed++; m.mu.Unlock() }
-func (m *recordingMetrics) MessageRetried()      { m.mu.Lock(); m.retried++; m.mu.Unlock() }
-func (m *recordingMetrics) MessageDeadLettered() { m.mu.Lock(); m.dead++; m.mu.Unlock() }
-func (m *recordingMetrics) ClaimLost()           { m.mu.Lock(); m.claimLost++; m.mu.Unlock() }
-func (m *recordingMetrics) ObserveBacklog(p int, o time.Duration) {
+func (m *recordingObserver) MessageEnqueued() { m.mu.Lock(); m.enqueued++; m.mu.Unlock() }
+func (m *recordingObserver) ClaimBatchObserved(claimed int, took time.Duration) {
+	m.mu.Lock()
+	m.lastClaimed = claimed
+	m.mu.Unlock()
+}
+func (m *recordingObserver) PublishObserved(success bool, took time.Duration) {
+	m.mu.Lock()
+	if success {
+		m.published++
+	} else {
+		m.failed++
+	}
+	m.publishTook = took
+	m.mu.Unlock()
+}
+func (m *recordingObserver) MessageRetried()      { m.mu.Lock(); m.retried++; m.mu.Unlock() }
+func (m *recordingObserver) MessageDeadLettered() { m.mu.Lock(); m.dead++; m.mu.Unlock() }
+func (m *recordingObserver) ClaimLost()           { m.mu.Lock(); m.claimLost++; m.mu.Unlock() }
+func (m *recordingObserver) InFlightChanged(d int) {
+	m.mu.Lock()
+	m.inFlight += d
+	m.mu.Unlock()
+}
+func (m *recordingObserver) BacklogObserved(p int, o time.Duration) {
 	m.mu.Lock()
 	m.lastPending = p
 	m.lastOldest = o
 	m.mu.Unlock()
 }
 
-func TestProcessor_MetricsPublishedAndProcessed(t *testing.T) {
+func TestProcessor_ObserverPublishedAndProcessed(t *testing.T) {
 	store := mock.NewStore()
 	publisher := mock.NewPublisher()
-	metrics := &recordingMetrics{}
+	obs := &recordingObserver{}
 
 	if err := store.Save(context.Background(), &outbox.Message{
 		ID: "m-1", EventType: "test.event", Payload: []byte(`{}`),
@@ -490,24 +513,32 @@ func TestProcessor_MetricsPublishedAndProcessed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	proc.SetMetrics(metrics)
+	proc.SetObserver(obs)
 	if err := proc.Start(context.Background()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	defer proc.Stop()
 
 	eventually(t, 3*time.Second, "message published", func() bool {
-		metrics.mu.Lock()
-		defer metrics.mu.Unlock()
-		return metrics.published == 1
+		obs.mu.Lock()
+		defer obs.mu.Unlock()
+		return obs.published == 1
 	})
+
+	// In-flight must return to zero after the publish completes.
+	obs.mu.Lock()
+	inFlight := obs.inFlight
+	obs.mu.Unlock()
+	if inFlight != 0 {
+		t.Errorf("expected in-flight 0 after publish, got %d", inFlight)
+	}
 }
 
-func TestProcessor_MetricsFailedAndDead(t *testing.T) {
+func TestProcessor_ObserverFailedAndDead(t *testing.T) {
 	store := mock.NewStore()
 	publisher := mock.NewPublisher()
 	publisher.SetShouldFail(true)
-	metrics := &recordingMetrics{}
+	obs := &recordingObserver{}
 
 	if err := store.Save(context.Background(), &outbox.Message{
 		ID: "m-dead", EventType: "test.event", Payload: []byte(`{}`),
@@ -522,23 +553,23 @@ func TestProcessor_MetricsFailedAndDead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	proc.SetMetrics(metrics)
+	proc.SetObserver(obs)
 	if err := proc.Start(context.Background()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	defer proc.Stop()
 
 	eventually(t, 3*time.Second, "message dead-lettered", func() bool {
-		metrics.mu.Lock()
-		defer metrics.mu.Unlock()
-		return metrics.dead == 1 && metrics.failed == 1
+		obs.mu.Lock()
+		defer obs.mu.Unlock()
+		return obs.dead == 1 && obs.failed == 1
 	})
 }
 
-func TestProcessor_ObserveBacklog(t *testing.T) {
+func TestProcessor_ObserverBacklog(t *testing.T) {
 	store := mock.NewStore()
 	publisher := mock.NewPublisher()
-	metrics := &recordingMetrics{}
+	obs := &recordingObserver{}
 
 	// One claimable, one future-scheduled: backlog should report 1 pending,
 	// and oldest age should be small but non-negative.
@@ -560,17 +591,37 @@ func TestProcessor_ObserveBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	proc.SetMetrics(metrics)
+	proc.SetObserver(obs)
 	if err := proc.Start(context.Background()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	defer proc.Stop()
 
 	eventually(t, 3*time.Second, "backlog observed", func() bool {
-		metrics.mu.Lock()
-		defer metrics.mu.Unlock()
-		return metrics.lastPending >= 0 && metrics.lastOldest >= 0
+		obs.mu.Lock()
+		defer obs.mu.Unlock()
+		return obs.lastPending >= 0 && obs.lastOldest >= 0
 	})
+}
+
+func TestOutboxService_ObserverEnqueue(t *testing.T) {
+	store := mock.NewStore()
+	obs := &recordingObserver{}
+	service := outbox.NewOutboxService(store)
+	service.SetObserver(obs)
+
+	if err := service.Save(context.Background(), &outbox.Message{
+		EventType: "test.event", Payload: []byte(`{}`),
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	obs.mu.Lock()
+	enqueued := obs.enqueued
+	obs.mu.Unlock()
+	if enqueued != 1 {
+		t.Errorf("expected 1 enqueue observed, got %d", enqueued)
+	}
 }
 
 func TestProcessor_ConcurrentShutdown(t *testing.T) {

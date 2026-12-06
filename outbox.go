@@ -96,12 +96,23 @@ type Publisher interface {
 
 // OutboxService is the write-side entry point for saving outbox messages.
 type OutboxService struct {
-	store Store
+	store    Store
+	observer Observer
 }
 
 // NewOutboxService creates a new outbox service
 func NewOutboxService(store Store) *OutboxService {
-	return &OutboxService{store: store}
+	return &OutboxService{store: store, observer: NopObserver{}}
+}
+
+// SetObserver sets a custom observability sink. A nil observer resets to the
+// no-op default.
+func (s *OutboxService) SetObserver(observer Observer) {
+	if observer != nil {
+		s.observer = observer
+	} else {
+		s.observer = NopObserver{}
+	}
 }
 
 // Save saves a message to the outbox. The message must have an EventType and
@@ -110,7 +121,11 @@ func (s *OutboxService) Save(ctx context.Context, msg *Message) error {
 	if err := prepare(msg); err != nil {
 		return err
 	}
-	return s.store.Save(ctx, msg)
+	if err := s.store.Save(ctx, msg); err != nil {
+		return err
+	}
+	s.observer.MessageEnqueued()
+	return nil
 }
 
 // SaveInTx saves a message to the outbox within a transaction. The message
@@ -120,7 +135,11 @@ func (s *OutboxService) SaveInTx(ctx context.Context, tx *sql.Tx, msg *Message) 
 	if err := prepare(msg); err != nil {
 		return err
 	}
-	return s.store.SaveInTx(ctx, tx, msg)
+	if err := s.store.SaveInTx(ctx, tx, msg); err != nil {
+		return err
+	}
+	s.observer.MessageEnqueued()
+	return nil
 }
 
 func prepare(msg *Message) error {
@@ -145,14 +164,22 @@ func prepare(msg *Message) error {
 	return nil
 }
 
-// Metrics receives observability events from the processor. Implementations
-// should be cheap and non-blocking. The set is intentionally small and free
-// of high-cardinality labels (no message IDs, payloads, or error strings).
-type Metrics interface {
-	// MessagePublished is called once per broker-confirmed publish.
-	MessagePublished()
-	// MessageFailed is called once per failed publish attempt.
-	MessageFailed()
+// Observer receives observability events from the library. It is
+// vendor-neutral: implementations adapt these calls to Prometheus, StatsD,
+// OpenTelemetry, etc. Implementations must be cheap and non-blocking.
+//
+// The signal set is deliberately free of high-cardinality labels — no
+// message IDs, aggregate/user/order IDs, payloads, or raw error strings —
+// so it is safe to map directly onto Prometheus metrics.
+type Observer interface {
+	// MessageEnqueued is called once per message saved to the outbox.
+	MessageEnqueued()
+	// ClaimBatchObserved is called once per claim attempt with the number of
+	// messages claimed and the claim latency.
+	ClaimBatchObserved(claimed int, took time.Duration)
+	// PublishObserved is called once per publish attempt with its outcome and
+	// latency. success is true only on broker-confirmed delivery.
+	PublishObserved(success bool, took time.Duration)
 	// MessageRetried is called when a failed message is scheduled for retry.
 	MessageRetried()
 	// MessageDeadLettered is called when a message exhausts its retries.
@@ -160,17 +187,40 @@ type Metrics interface {
 	// ClaimLost is called when a complete/fail update finds the claim no
 	// longer held (the message was reclaimed elsewhere).
 	ClaimLost()
-	// ObserveBacklog reports the current claimable backlog and the age of
-	// the oldest claimable message. Called once per poll.
-	ObserveBacklog(pending int, oldest time.Duration)
+	// InFlightChanged reports the current number of messages being published.
+	InFlightChanged(delta int)
+	// BacklogObserved reports the claimable backlog and the age of the oldest
+	// claimable message. Called once per poll.
+	BacklogObserved(pending int, oldest time.Duration)
 }
 
-// NopMetrics is a no-op metrics implementation
+// NopObserver is a no-op Observer implementation.
+type NopObserver struct{}
+
+func (NopObserver) MessageEnqueued()                      {}
+func (NopObserver) ClaimBatchObserved(int, time.Duration) {}
+func (NopObserver) PublishObserved(bool, time.Duration)   {}
+func (NopObserver) MessageRetried()                       {}
+func (NopObserver) MessageDeadLettered()                  {}
+func (NopObserver) ClaimLost()                            {}
+func (NopObserver) InFlightChanged(int)                   {}
+func (NopObserver) BacklogObserved(int, time.Duration)    {}
+
+// Metrics is the legacy observability interface, retained for backward
+// compatibility. Deprecated: use Observer.
+type Metrics interface {
+	RecordProcessed(workerID int)
+	RecordFailed(workerID int, err error)
+	RecordPublished()
+	RecordBacklog(count int)
+	RecordRetry()
+}
+
+// NopMetrics is a no-op metrics implementation. Deprecated: use NopObserver.
 type NopMetrics struct{}
 
-func (n *NopMetrics) MessagePublished()                                {}
-func (n *NopMetrics) MessageFailed()                                   {}
-func (n *NopMetrics) MessageRetried()                                  {}
-func (n *NopMetrics) MessageDeadLettered()                             {}
-func (n *NopMetrics) ClaimLost()                                       {}
-func (n *NopMetrics) ObserveBacklog(pending int, oldest time.Duration) {}
+func (n *NopMetrics) RecordProcessed(workerID int)         {}
+func (n *NopMetrics) RecordFailed(workerID int, err error) {}
+func (n *NopMetrics) RecordPublished()                     {}
+func (n *NopMetrics) RecordBacklog(count int)              {}
+func (n *NopMetrics) RecordRetry()                         {}

@@ -1,0 +1,9 @@
+# Prometheus scrape configuration for the outbox example.
+# The observability example exposes metrics on :2112/metrics.
+scrape_configs:
+  - job_name: outbox
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["localhost:2112"]
+        labels:
+          service: outbox-demo

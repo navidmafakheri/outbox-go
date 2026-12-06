@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A Go library (not an application) implementing the transactional outbox pattern: MySQL/MariaDB as the store, RabbitMQ as the publisher. Go 1.21, only two external deps (`go-sql-driver/mysql`, `rabbitmq/amqp091-go`). Module path is `github.com/navid/outbox-go` — internal imports rely on it, so update all imports if it ever changes. Go code/comments are in English; the README is in English.
+A Go library (not an application) implementing the transactional outbox pattern: MySQL/MariaDB as the store, RabbitMQ as the publisher. Go 1.23. Core deps: `go-sql-driver/mysql`, `rabbitmq/amqp091-go`; the optional `observability/prometheus` adapter adds `prometheus/client_golang`. Module path is `github.com/navid/outbox-go` — internal imports rely on it, so update all imports if it ever changes. Go code/comments are in English; the README is in English.
 
 ## Commands
 
@@ -20,11 +20,12 @@ A Go library (not an application) implementing the transactional outbox pattern:
 
 Delivery is **at-least-once**: a message leaves the outbox only after the broker confirms it; consumers must be idempotent. Root-level interfaces in `outbox.go` (`Store`, `Publisher`, `Metrics`) decouple everything — concrete implementations live in subpackages and are injected.
 
-- `outbox.go` — `Message`, `MessageStatus` (pending → processing → processed | failed | dead), `Store` + `Publisher` + `Metrics` interfaces, `OutboxService` (write side: `Save` / `SaveInTx` inside a caller-managed `*sql.Tx`; validates EventType + Payload)
+- `outbox.go` — `Message`, `MessageStatus` (pending → processing → processed | failed | dead), `Store` + `Publisher` + `Observer` interfaces, `OutboxService` (write side: `Save` / `SaveInTx` inside a caller-managed `*sql.Tx`; validates EventType + Payload; emits `MessageEnqueued`). `Metrics` is the deprecated legacy interface.
 - `config.go` — processor `Config` + `DefaultConfig()` + `Validate()` (called by `NewProcessor`)
-- `processor/processor.go` — read side: N worker goroutines. Per batch: `ClaimBatch` (unique token) → per message `Publish` (bounded by `PublishTimeout`) → `Complete`/`Fail`. Exponential backoff from failure time; exhausted messages go `dead`. A cleanup goroutine deletes processed messages older than `CleanupAfter`. Lifecycle: `Run(ctx)` blocks until cancel; `Start`/`Stop` (idempotent, restart-safe).
+- `processor/processor.go` — read side: N worker goroutines. Per batch: `ClaimBatch` (unique token) → per message `Publish` (bounded by `PublishTimeout`) → `Complete`/`Fail`. Exponential backoff **with jitter** from failure time; exhausted messages go `dead`. A cleanup goroutine deletes processed messages older than `CleanupAfter`. Lifecycle: `Run(ctx)` blocks until cancel; `Start`/`Stop` (idempotent, restart-safe). Emits via `Observer` (`SetObserver`).
 - `store/mysql/mysql.go` — MySQL store. `ClaimBatch` atomically claims due messages in a transaction (`UPDATE ... SET claim_token` + read-back by token) and retries on deadlock (1213) / lock-wait timeout (1205). `Complete`/`Fail` are token-predicated (`ErrClaimLost`). `CreateTable` auto-creates the table; reference schema in `store/mysql/schema.sql`.
 - `publisher/rabbitmq/rabbitmq.go` — RabbitMQ publisher with publisher confirms, mandatory delivery + returned-message handling, reconnect on connection loss. Concurrent-safe.
+- `observability/prometheus/` — optional Prometheus adapter for `Observer` (adds `prometheus/client_golang` dep; core stays dep-free).
 - `mock/` — hand-written mock Store/Publisher for unit tests; the mock Store mirrors single-winner claim semantics.
 
 Key invariants to preserve when editing:

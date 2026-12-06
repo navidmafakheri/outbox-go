@@ -11,9 +11,10 @@ A small Go library for implementing the transactional outbox pattern with MySQL/
 - **At-least-once delivery**: messages are never lost; consumers must be idempotent
 - **Atomic claiming**: multiple workers and multiple application replicas never claim the same message
 - **Crash recovery**: a claim that goes stale (worker died mid-publish) is automatically reclaimed after a lease expires
-- **Retry with backoff**: failed publishes retry with exponential backoff, then move to a `dead` state for manual replay
+- **Retry with backoff**: failed publishes retry with exponential backoff and jitter, then move to a `dead` state for manual replay
 - **Scheduled delivery**: delay a message by setting `AvailableAt` in the future
 - **Graceful shutdown**: idempotent `Stop`, blocking `Run(ctx)`, workers finish their in-flight message
+- **Observability**: vendor-neutral `Observer` interface with an optional Prometheus adapter, Grafana dashboard, and alert rules
 - **Extensible**: implement `Store` or `Publisher` to add a database or broker
 
 ## Delivery semantics
@@ -26,7 +27,7 @@ This library provides **at-least-once** delivery. A message is removed from the 
 go get github.com/navid/outbox-go
 ```
 
-Requires Go 1.21+. Only two dependencies: `go-sql-driver/mysql` and `rabbitmq/amqp091-go`.
+Requires Go 1.23+. Core dependencies are just `go-sql-driver/mysql` and `rabbitmq/amqp091-go`; the optional Prometheus adapter adds `prometheus/client_golang`.
 
 ## Quick start
 
@@ -162,31 +163,61 @@ See [`store/mysql/schema.sql`](store/mysql/schema.sql). The table is auto-create
 
 ## Observability
 
-Implement `outbox.Metrics` to export the processor's signals (the set is deliberately small, with no high-cardinality labels like message IDs or error strings):
+The library emits observability events through a vendor-neutral `Observer` interface (no high-cardinality labels — no message IDs, error strings, etc.):
 
 ```go
-type Metrics interface {
-    MessagePublished()                       // counter: broker-confirmed publishes
-    MessageFailed()                          // counter: failed publish attempts
-    MessageRetried()                         // counter: retries scheduled
-    MessageDeadLettered()                    // counter: messages moved to dead
-    ClaimLost()                              // counter: complete/fail hit a reclaimed row
-    ObserveBacklog(pending int, oldest time.Duration) // gauge: claimable backlog + oldest age
+type Observer interface {
+    MessageEnqueued()                                  // message saved to the outbox
+    ClaimBatchObserved(claimed int, took time.Duration) // per claim attempt: count + latency
+    PublishObserved(success bool, took time.Duration)   // per publish attempt: outcome + latency
+    MessageRetried()                                   // failed message scheduled for retry
+    MessageDeadLettered()                              // message exhausted retries
+    ClaimLost()                                        // complete/fail hit a reclaimed row
+    InFlightChanged(delta int)                         // publishes currently in flight
+    BacklogObserved(pending int, oldest time.Duration)  // claimable backlog + oldest age
 }
 ```
 
-Recommended Prometheus mapping and queries:
+Wire it into both sides:
 
-| Signal | Metric | Alert / panel |
-|--------|--------|---------------|
-| `MessagePublished` | `outbox_published_total` counter | `rate(outbox_published_total[5m])` — throughput |
-| `MessageFailed` | `outbox_publish_failed_total` counter | `rate(...) > 0.1` — broker trouble |
-| `MessageRetried` | `outbox_retries_total` counter | rising rate — flapping consumer |
-| `MessageDeadLettered` | `outbox_dead_total` counter | `increase(...[1h]) > 0` — poison messages |
-| `ClaimLost` | `outbox_claim_lost_total` counter | `rate(...) > 0` — duplicate-worker symptom |
-| `ObserveBacklog` | `outbox_pending` / `outbox_oldest_pending_seconds` gauges | `outbox_pending > 1000` or `outbox_oldest_pending_seconds > 300` — stuck pipeline |
+```go
+outboxService.SetObserver(observer) // enqueue events
+proc.SetObserver(observer)          // dispatch events
+```
 
-One dashboard covers incident response: backlog + oldest-age on top, publish rate vs failure rate in the middle, retries/dead/claim-lost on the bottom.
+### Prometheus adapter
+
+`observability/prometheus` adapts `Observer` to Prometheus metrics (the core library has no Prometheus dependency — only this adapter does):
+
+```go
+import (
+    outboxprom "github.com/navid/outbox-go/observability/prometheus"
+    "github.com/prometheus/client_golang/prometheus"
+    "github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+observer := outboxprom.NewObserver(prometheus.DefaultRegisterer)
+proc.SetObserver(observer)
+http.Handle("/metrics", promhttp.Handler())
+```
+
+It produces these metrics (all `outbox_`-prefixed):
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `outbox_enqueued_total` | counter | messages saved |
+| `outbox_claimed_total` | counter | messages claimed |
+| `outbox_claim_duration_seconds` | histogram | claim-batch latency |
+| `outbox_publish_total{result}` | counter | publish attempts by outcome (`success`/`failure`) |
+| `outbox_publish_duration_seconds` | histogram | confirmed-publish latency |
+| `outbox_retried_total` | counter | retries scheduled |
+| `outbox_dead_total` | counter | dead-lettered messages |
+| `outbox_claim_lost_total` | counter | claim-lost events |
+| `outbox_in_flight` | gauge | publishes in flight |
+| `outbox_pending` | gauge | claimable backlog |
+| `outbox_oldest_pending_seconds` | gauge | oldest claimable message age |
+
+See [`examples/observability`](examples/observability/) for a runnable example plus a Prometheus scrape config, a Grafana dashboard JSON, and suggested alert rules.
 
 ## Extending
 

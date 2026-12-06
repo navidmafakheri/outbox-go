@@ -1,0 +1,55 @@
+# Suggested Prometheus alert rules for the outbox.
+# Tune thresholds to your traffic. These assume the metric names from
+# observability/prometheus.
+groups:
+  - name: outbox
+    rules:
+      # The pipeline is stuck: messages are piling up and the oldest is old.
+      - alert: OutboxBacklogGrowing
+        expr: outbox_pending > 1000 and outbox_oldest_pending_seconds > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox backlog is growing"
+          description: "{{ $value }} claimable messages, oldest is old. Dispatch may be stalled or the broker is down."
+
+      # Nothing is being published successfully while there is a backlog.
+      - alert: OutboxPublishStalled
+        expr: rate(outbox_publish_total{result="success"}[10m]) == 0 and outbox_pending > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful outbox publishes in 10m"
+          description: "Backlog is non-empty but nothing is being confirmed by the broker."
+
+      # Elevated publish failures — broker trouble or bad routing.
+      - alert: OutboxPublishFailures
+        expr: rate(outbox_publish_total{result="failure"}[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox publish failure rate elevated"
+          description: "Failures/s: {{ $value }}. Check broker health and exchange/queue bindings."
+
+      # A message exhausted its retries and dead-lettered — needs a human.
+      - alert: OutboxMessageDeadLettered
+        expr: increase(outbox_dead_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox message(s) dead-lettered"
+          description: "{{ $value }} messages exhausted retries in the last hour. Inspect and replay with store.Replay."
+
+      # Claim-lost events mean duplicate workers/replicas are racing.
+      - alert: OutboxClaimLost
+        expr: rate(outbox_claim_lost_total[10m]) > 0
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Outbox claim-lost events"
+          description: "A worker's claim was reclaimed before it finished — possible duplicates. Check ClaimLease vs publish latency."

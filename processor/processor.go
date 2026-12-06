@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -17,7 +18,7 @@ type Processor struct {
 	publisher outbox.Publisher
 	config    *outbox.Config
 	logger    Logger
-	metrics   outbox.Metrics
+	observer  outbox.Observer
 
 	mu      sync.Mutex
 	running bool
@@ -62,16 +63,17 @@ func NewProcessor(store outbox.Store, publisher outbox.Publisher, config *outbox
 		publisher: publisher,
 		config:    config,
 		logger:    &DefaultLogger{},
-		metrics:   &outbox.NopMetrics{},
+		observer:  outbox.NopObserver{},
 	}, nil
 }
 
-// SetMetrics sets a custom metrics collector
-func (p *Processor) SetMetrics(metrics outbox.Metrics) {
-	if metrics != nil {
-		p.metrics = metrics
+// SetObserver sets a custom observability sink (e.g. a Prometheus adapter).
+// A nil observer resets to the no-op default.
+func (p *Processor) SetObserver(observer outbox.Observer) {
+	if observer != nil {
+		p.observer = observer
 	} else {
-		p.metrics = &outbox.NopMetrics{}
+		p.observer = outbox.NopObserver{}
 	}
 }
 
@@ -165,7 +167,9 @@ func (p *Processor) processBatch(ctx context.Context, workerID int) error {
 	// messages it returns, and a stale token's updates are rejected.
 	token := fmt.Sprintf("w%d-%s", workerID, newToken())
 
+	claimStart := time.Now()
 	messages, err := p.store.ClaimBatch(ctx, token, p.config.BatchSize, p.config.ClaimLease)
+	p.observer.ClaimBatchObserved(len(messages), time.Since(claimStart))
 	if err != nil {
 		return fmt.Errorf("failed to claim messages: %w", err)
 	}
@@ -192,7 +196,7 @@ func (p *Processor) observeBacklog(ctx context.Context) {
 		p.logger.Debug("Failed to observe backlog: %v", err)
 		return
 	}
-	p.metrics.ObserveBacklog(pending, oldest)
+	p.observer.BacklogObserved(pending, oldest)
 }
 
 func (p *Processor) processMessage(ctx context.Context, workerID int, token string, msg *outbox.Message) error {
@@ -202,37 +206,39 @@ func (p *Processor) processMessage(ctx context.Context, workerID int, token stri
 	pubCtx, cancel := context.WithTimeout(context.Background(), p.config.PublishTimeout)
 	defer cancel()
 
-	if err := p.publisher.Publish(pubCtx, msg); err != nil {
-		p.metrics.MessageFailed()
+	p.observer.InFlightChanged(1)
+	publishStart := time.Now()
+	err := p.publisher.Publish(pubCtx, msg)
+	p.observer.InFlightChanged(-1)
+	p.observer.PublishObserved(err == nil, time.Since(publishStart))
 
+	if err != nil {
 		retryCount := msg.RetryCount + 1
 		dead := retryCount >= p.config.MaxRetries
 		retryAt := time.Now().Add(backoff(p.config.RetryDelay, retryCount))
 
 		if markErr := p.store.Fail(ctx, msg.ID, token, err, retryAt, dead); markErr != nil {
 			if errors.Is(markErr, outbox.ErrClaimLost) {
-				p.metrics.ClaimLost()
+				p.observer.ClaimLost()
 				p.logger.Info("Message %s: claim lost while recording failure (reclaimed elsewhere)", msg.ID)
 			} else {
 				p.logger.Error("Failed to mark message %s as failed: %v", msg.ID, markErr)
 			}
 		}
 		if dead {
-			p.metrics.MessageDeadLettered()
+			p.observer.MessageDeadLettered()
 			p.logger.Error("Message %s exceeded max retries (%d), moved to dead", msg.ID, p.config.MaxRetries)
 		} else {
-			p.metrics.MessageRetried()
+			p.observer.MessageRetried()
 		}
 		return fmt.Errorf("failed to publish message: %w", err)
 	}
-
-	p.metrics.MessagePublished()
 
 	if err := p.store.Complete(ctx, msg.ID, token); err != nil {
 		if errors.Is(err, outbox.ErrClaimLost) {
 			// Published, but the claim expired and another worker reclaimed
 			// the message: it will be published again (at-least-once).
-			p.metrics.ClaimLost()
+			p.observer.ClaimLost()
 			p.logger.Info("Message %s: published but claim lost before completion (duplicate possible)", msg.ID)
 			return nil
 		}
@@ -243,18 +249,25 @@ func (p *Processor) processMessage(ctx context.Context, workerID int, token stri
 	return nil
 }
 
-// backoff returns exponential backoff (base * 2^(retry-1)) capped at 15
-// minutes. Retry 1 waits base, retry 2 waits 2*base, and so on.
+// backoff returns the delay before the next retry using exponential backoff
+// with full jitter: a random duration in [0, min(cap, base * 2^(retry-1))].
+// Full jitter spreads retries out so a recovering broker is not hit by every
+// failed worker at the same instant (thundering herd).
 func backoff(base time.Duration, retryCount int) time.Duration {
 	const maxBackoff = 15 * time.Minute
-	delay := base
+	ceiling := base
 	for i := 1; i < retryCount; i++ {
-		delay *= 2
-		if delay >= maxBackoff {
-			return maxBackoff
+		ceiling *= 2
+		if ceiling >= maxBackoff {
+			ceiling = maxBackoff
+			break
 		}
 	}
-	return delay
+	if ceiling <= 0 {
+		return 0
+	}
+	// math/rand is sufficient here: jitter is not security-sensitive.
+	return time.Duration(rand.Int63n(int64(ceiling)))
 }
 
 func (p *Processor) cleanupLoop(ctx context.Context) {
