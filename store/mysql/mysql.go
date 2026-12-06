@@ -9,7 +9,7 @@ import (
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 var tableNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)

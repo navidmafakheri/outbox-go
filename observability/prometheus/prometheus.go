@@ -11,7 +11,7 @@ package prometheus
 import (
 	"time"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )

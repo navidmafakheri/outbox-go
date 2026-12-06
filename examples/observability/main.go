@@ -15,11 +15,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/navid/outbox-go"
-	"github.com/navid/outbox-go/observability/prometheus"
-	"github.com/navid/outbox-go/processor"
-	"github.com/navid/outbox-go/publisher/rabbitmq"
-	"github.com/navid/outbox-go/store/mysql"
+	"github.com/navidmafakheri/outbox-go"
+	"github.com/navidmafakheri/outbox-go/observability/prometheus"
+	"github.com/navidmafakheri/outbox-go/processor"
+	"github.com/navidmafakheri/outbox-go/publisher/rabbitmq"
+	"github.com/navidmafakheri/outbox-go/store/mysql"
 	promclient "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )

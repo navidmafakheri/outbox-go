@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 func marshalMetadata(metadata map[string]string) ([]byte, error) {

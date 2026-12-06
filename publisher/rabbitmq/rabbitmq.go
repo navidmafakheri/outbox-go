@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 

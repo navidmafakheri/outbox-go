@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 // Publisher is a mock implementation of the Publisher interface for testing

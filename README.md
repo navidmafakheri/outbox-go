@@ -24,7 +24,7 @@ This library provides **at-least-once** delivery. A message is removed from the 
 ## Installation
 
 ```bash
-go get github.com/navid/outbox-go
+go get github.com/navidmafakheri/outbox-go
 ```
 
 Requires Go 1.23+. Core dependencies are just `go-sql-driver/mysql` and `rabbitmq/amqp091-go`; the optional Prometheus adapter adds `prometheus/client_golang`.
@@ -35,9 +35,9 @@ Requires Go 1.23+. Core dependencies are just `go-sql-driver/mysql` and `rabbitm
 
 ```go
 import (
-    "github.com/navid/outbox-go"
-    "github.com/navid/outbox-go/store/mysql"
-    "github.com/navid/outbox-go/publisher/rabbitmq"
+    "github.com/navidmafakheri/outbox-go"
+    "github.com/navidmafakheri/outbox-go/store/mysql"
+    "github.com/navidmafakheri/outbox-go/publisher/rabbitmq"
 )
 
 store, err := mysql.NewStore(&mysql.Config{
@@ -100,7 +100,7 @@ err := outboxService.Save(ctx, &outbox.Message{
 ### 4. Run the processor
 
 ```go
-import "github.com/navid/outbox-go/processor"
+import "github.com/navidmafakheri/outbox-go/processor"
 
 config := outbox.DefaultConfig()
 config.Workers = 4
@@ -191,7 +191,7 @@ proc.SetObserver(observer)          // dispatch events
 
 ```go
 import (
-    outboxprom "github.com/navid/outbox-go/observability/prometheus"
+    outboxprom "github.com/navidmafakheri/outbox-go/observability/prometheus"
     "github.com/prometheus/client_golang/prometheus"
     "github.com/prometheus/client_golang/prometheus/promhttp"
 )

@@ -11,10 +11,10 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
-	"github.com/navid/outbox-go"
-	"github.com/navid/outbox-go/processor"
-	"github.com/navid/outbox-go/publisher/rabbitmq"
-	"github.com/navid/outbox-go/store/mysql"
+	"github.com/navidmafakheri/outbox-go"
+	"github.com/navidmafakheri/outbox-go/processor"
+	"github.com/navidmafakheri/outbox-go/publisher/rabbitmq"
+	"github.com/navidmafakheri/outbox-go/store/mysql"
 )
 
 // UserCreatedEvent represents a user created event

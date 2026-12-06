@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A Go library (not an application) implementing the transactional outbox pattern: MySQL/MariaDB as the store, RabbitMQ as the publisher. Go 1.23. Core deps: `go-sql-driver/mysql`, `rabbitmq/amqp091-go`; the optional `observability/prometheus` adapter adds `prometheus/client_golang`. Module path is `github.com/navid/outbox-go` — internal imports rely on it, so update all imports if it ever changes. Go code/comments are in English; the README is in English.
+A Go library (not an application) implementing the transactional outbox pattern: MySQL/MariaDB as the store, RabbitMQ as the publisher. Go 1.23. Core deps: `go-sql-driver/mysql`, `rabbitmq/amqp091-go`; the optional `observability/prometheus` adapter adds `prometheus/client_golang`. Module path is `github.com/navidmafakheri/outbox-go` — internal imports rely on it, so update all imports if it ever changes. Go code/comments are in English; the README is in English.
 
 ## Commands
 

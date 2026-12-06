@@ -1,4 +1,4 @@
-module github.com/navid/outbox-go
+module github.com/navidmafakheri/outbox-go
 
 go 1.23
 

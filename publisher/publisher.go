@@ -3,7 +3,7 @@ package publisher
 import (
 	"context"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 // Publisher is the interface for publishing messages to a message broker

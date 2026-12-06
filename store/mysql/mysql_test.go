@@ -12,7 +12,7 @@ import (
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 func testDSN() string {

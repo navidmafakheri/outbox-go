@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 // Store is a mock implementation of the Store interface for testing.

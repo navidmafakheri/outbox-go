@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 // Store is the interface for storing and retrieving outbox messages

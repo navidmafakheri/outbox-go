@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/navid/outbox-go"
+	"github.com/navidmafakheri/outbox-go"
 )
 
 // Processor handles background processing of outbox messages

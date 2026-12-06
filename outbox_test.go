@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	outbox "github.com/navid/outbox-go"
-	"github.com/navid/outbox-go/mock"
-	"github.com/navid/outbox-go/processor"
+	outbox "github.com/navidmafakheri/outbox-go"
+	"github.com/navidmafakheri/outbox-go/mock"
+	"github.com/navidmafakheri/outbox-go/processor"
 )
 
 func TestOutboxService_Save(t *testing.T) {
