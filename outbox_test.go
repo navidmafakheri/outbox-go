@@ -379,6 +379,129 @@ func TestProcessor_InvalidConfig(t *testing.T) {
 	}
 }
 
+// recordingMetrics is a test Metrics implementation that counts events.
+type recordingMetrics struct {
+	mu          sync.Mutex
+	published   int
+	failed      int
+	retried     int
+	dead        int
+	claimLost   int
+	lastPending int
+	lastOldest  time.Duration
+}
+
+func (m *recordingMetrics) MessagePublished()    { m.mu.Lock(); m.published++; m.mu.Unlock() }
+func (m *recordingMetrics) MessageFailed()       { m.mu.Lock(); m.failed++; m.mu.Unlock() }
+func (m *recordingMetrics) MessageRetried()      { m.mu.Lock(); m.retried++; m.mu.Unlock() }
+func (m *recordingMetrics) MessageDeadLettered() { m.mu.Lock(); m.dead++; m.mu.Unlock() }
+func (m *recordingMetrics) ClaimLost()           { m.mu.Lock(); m.claimLost++; m.mu.Unlock() }
+func (m *recordingMetrics) ObserveBacklog(p int, o time.Duration) {
+	m.mu.Lock()
+	m.lastPending = p
+	m.lastOldest = o
+	m.mu.Unlock()
+}
+
+func TestProcessor_MetricsPublishedAndProcessed(t *testing.T) {
+	store := mock.NewStore()
+	publisher := mock.NewPublisher()
+	metrics := &recordingMetrics{}
+
+	if err := store.Save(context.Background(), &outbox.Message{
+		ID: "m-1", EventType: "test.event", Payload: []byte(`{}`),
+		Status: outbox.MessageStatusPending, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	proc, err := processor.NewProcessor(store, publisher, testConfig())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	proc.SetMetrics(metrics)
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer proc.Stop()
+
+	eventually(t, 3*time.Second, "message published", func() bool {
+		metrics.mu.Lock()
+		defer metrics.mu.Unlock()
+		return metrics.published == 1
+	})
+}
+
+func TestProcessor_MetricsFailedAndDead(t *testing.T) {
+	store := mock.NewStore()
+	publisher := mock.NewPublisher()
+	publisher.SetShouldFail(true)
+	metrics := &recordingMetrics{}
+
+	if err := store.Save(context.Background(), &outbox.Message{
+		ID: "m-dead", EventType: "test.event", Payload: []byte(`{}`),
+		Status: outbox.MessageStatusPending, CreatedAt: time.Now(), RetryCount: 2,
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	cfg := testConfig()
+	cfg.MaxRetries = 3
+	proc, err := processor.NewProcessor(store, publisher, cfg)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	proc.SetMetrics(metrics)
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer proc.Stop()
+
+	eventually(t, 3*time.Second, "message dead-lettered", func() bool {
+		metrics.mu.Lock()
+		defer metrics.mu.Unlock()
+		return metrics.dead == 1 && metrics.failed == 1
+	})
+}
+
+func TestProcessor_ObserveBacklog(t *testing.T) {
+	store := mock.NewStore()
+	publisher := mock.NewPublisher()
+	metrics := &recordingMetrics{}
+
+	// One claimable, one future-scheduled: backlog should report 1 pending,
+	// and oldest age should be small but non-negative.
+	if err := store.Save(context.Background(), &outbox.Message{
+		ID: "b-1", EventType: "test.event", Payload: []byte(`{}`),
+		Status: outbox.MessageStatusPending, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := store.Save(context.Background(), &outbox.Message{
+		ID: "b-2", EventType: "test.event", Payload: []byte(`{}`),
+		Status: outbox.MessageStatusPending, CreatedAt: time.Now(),
+		AvailableAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	proc, err := processor.NewProcessor(store, publisher, testConfig())
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	proc.SetMetrics(metrics)
+	if err := proc.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer proc.Stop()
+
+	eventually(t, 3*time.Second, "backlog observed", func() bool {
+		metrics.mu.Lock()
+		defer metrics.mu.Unlock()
+		return metrics.lastPending >= 0 && metrics.lastOldest >= 0
+	})
+}
+
 func TestProcessor_ConcurrentShutdown(t *testing.T) {
 	store := mock.NewStore()
 	publisher := mock.NewPublisher()

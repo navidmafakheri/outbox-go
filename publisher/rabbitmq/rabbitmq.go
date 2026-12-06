@@ -24,9 +24,9 @@ import (
 type Publisher struct {
 	cfg *Config
 
-	mu      sync.Mutex
-	conn    *amqp.Connection
-	channel *amqp.Channel
+	mu       sync.Mutex
+	conn     *amqp.Connection
+	channel  *amqp.Channel
 	confirms chan amqp.Confirmation
 	returns  chan amqp.Return
 }

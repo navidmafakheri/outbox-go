@@ -76,6 +76,10 @@ type Store interface {
 	// DeleteOlderThan removes processed messages older than the given duration
 	DeleteOlderThan(ctx context.Context, duration time.Duration) error
 
+	// Backlog reports the number of claimable messages and the age of the
+	// oldest one. Used for observability (pending gauge, oldest-pending-age).
+	Backlog(ctx context.Context) (pending int, oldest time.Duration, err error)
+
 	// Close closes the store connection
 	Close() error
 }
@@ -126,20 +130,32 @@ func prepare(msg *Message) {
 	}
 }
 
-// Metrics interface for tracking outbox operations
+// Metrics receives observability events from the processor. Implementations
+// should be cheap and non-blocking. The set is intentionally small and free
+// of high-cardinality labels (no message IDs, payloads, or error strings).
 type Metrics interface {
-	RecordProcessed(workerID int)
-	RecordFailed(workerID int, err error)
-	RecordPublished()
-	RecordBacklog(count int)
-	RecordRetry()
+	// MessagePublished is called once per broker-confirmed publish.
+	MessagePublished()
+	// MessageFailed is called once per failed publish attempt.
+	MessageFailed()
+	// MessageRetried is called when a failed message is scheduled for retry.
+	MessageRetried()
+	// MessageDeadLettered is called when a message exhausts its retries.
+	MessageDeadLettered()
+	// ClaimLost is called when a complete/fail update finds the claim no
+	// longer held (the message was reclaimed elsewhere).
+	ClaimLost()
+	// ObserveBacklog reports the current claimable backlog and the age of
+	// the oldest claimable message. Called once per poll.
+	ObserveBacklog(pending int, oldest time.Duration)
 }
 
 // NopMetrics is a no-op metrics implementation
 type NopMetrics struct{}
 
-func (n *NopMetrics) RecordProcessed(workerID int)         {}
-func (n *NopMetrics) RecordFailed(workerID int, err error) {}
-func (n *NopMetrics) RecordPublished()                     {}
-func (n *NopMetrics) RecordBacklog(count int)              {}
-func (n *NopMetrics) RecordRetry()                         {}
+func (n *NopMetrics) MessagePublished()                                {}
+func (n *NopMetrics) MessageFailed()                                   {}
+func (n *NopMetrics) MessageRetried()                                  {}
+func (n *NopMetrics) MessageDeadLettered()                             {}
+func (n *NopMetrics) ClaimLost()                                       {}
+func (n *NopMetrics) ObserveBacklog(pending int, oldest time.Duration) {}

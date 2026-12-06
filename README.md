@@ -156,6 +156,34 @@ See [`store/mysql/schema.sql`](store/mysql/schema.sql). The table is auto-create
 | `available_at` | when the message becomes claimable (scheduling + retry backoff) |
 | `claimed_at` / `claim_token` | claim lease and ownership for atomic, recoverable claiming |
 
+## Observability
+
+Implement `outbox.Metrics` to export the processor's signals (the set is deliberately small, with no high-cardinality labels like message IDs or error strings):
+
+```go
+type Metrics interface {
+    MessagePublished()                       // counter: broker-confirmed publishes
+    MessageFailed()                          // counter: failed publish attempts
+    MessageRetried()                         // counter: retries scheduled
+    MessageDeadLettered()                    // counter: messages moved to dead
+    ClaimLost()                              // counter: complete/fail hit a reclaimed row
+    ObserveBacklog(pending int, oldest time.Duration) // gauge: claimable backlog + oldest age
+}
+```
+
+Recommended Prometheus mapping and queries:
+
+| Signal | Metric | Alert / panel |
+|--------|--------|---------------|
+| `MessagePublished` | `outbox_published_total` counter | `rate(outbox_published_total[5m])` — throughput |
+| `MessageFailed` | `outbox_publish_failed_total` counter | `rate(...) > 0.1` — broker trouble |
+| `MessageRetried` | `outbox_retries_total` counter | rising rate — flapping consumer |
+| `MessageDeadLettered` | `outbox_dead_total` counter | `increase(...[1h]) > 0` — poison messages |
+| `ClaimLost` | `outbox_claim_lost_total` counter | `rate(...) > 0` — duplicate-worker symptom |
+| `ObserveBacklog` | `outbox_pending` / `outbox_oldest_pending_seconds` gauges | `outbox_pending > 1000` or `outbox_oldest_pending_seconds > 300` — stuck pipeline |
+
+One dashboard covers incident response: backlog + oldest-age on top, publish rate vs failure rate in the middle, retries/dead/claim-lost on the bottom.
+
 ## Extending
 
 Implement `outbox.Store` for a new database or `outbox.Publisher` for a new broker. The processor depends only on these interfaces.

@@ -76,8 +76,8 @@ func main() {
 		log.Fatalf("Failed to create processor: %v", err)
 	}
 
-	// Set up metrics (NopMetrics by default; replace with custom implementation for real metrics)
-	proc.SetMetrics(&outbox.NopMetrics{})
+	// Metrics default to a no-op; implement outbox.Metrics to export them
+	// (e.g. to Prometheus). proc.SetMetrics(&MyMetrics{})
 
 	// Start processor in background
 	if err := proc.Start(ctx); err != nil {

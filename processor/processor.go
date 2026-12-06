@@ -170,6 +170,7 @@ func (p *Processor) processBatch(ctx context.Context, workerID int) error {
 		return fmt.Errorf("failed to claim messages: %w", err)
 	}
 	if len(messages) == 0 {
+		p.observeBacklog(ctx)
 		return nil
 	}
 
@@ -184,9 +185,19 @@ func (p *Processor) processBatch(ctx context.Context, workerID int) error {
 	return nil
 }
 
+// observeBacklog reports the claimable backlog and oldest-message age.
+func (p *Processor) observeBacklog(ctx context.Context) {
+	pending, oldest, err := p.store.Backlog(ctx)
+	if err != nil {
+		p.logger.Debug("Failed to observe backlog: %v", err)
+		return
+	}
+	p.metrics.ObserveBacklog(pending, oldest)
+}
+
 func (p *Processor) processMessage(ctx context.Context, workerID int, token string, msg *outbox.Message) error {
 	if err := p.publisher.Publish(ctx, msg); err != nil {
-		p.metrics.RecordFailed(workerID, err)
+		p.metrics.MessageFailed()
 
 		retryCount := msg.RetryCount + 1
 		dead := retryCount >= p.config.MaxRetries
@@ -194,31 +205,34 @@ func (p *Processor) processMessage(ctx context.Context, workerID int, token stri
 
 		if markErr := p.store.Fail(ctx, msg.ID, token, err, retryAt, dead); markErr != nil {
 			if errors.Is(markErr, outbox.ErrClaimLost) {
+				p.metrics.ClaimLost()
 				p.logger.Info("Message %s: claim lost while recording failure (reclaimed elsewhere)", msg.ID)
 			} else {
 				p.logger.Error("Failed to mark message %s as failed: %v", msg.ID, markErr)
 			}
 		}
-		p.metrics.RecordRetry()
 		if dead {
+			p.metrics.MessageDeadLettered()
 			p.logger.Error("Message %s exceeded max retries (%d), moved to dead", msg.ID, p.config.MaxRetries)
+		} else {
+			p.metrics.MessageRetried()
 		}
 		return fmt.Errorf("failed to publish message: %w", err)
 	}
 
-	p.metrics.RecordPublished()
+	p.metrics.MessagePublished()
 
 	if err := p.store.Complete(ctx, msg.ID, token); err != nil {
 		if errors.Is(err, outbox.ErrClaimLost) {
 			// Published, but the claim expired and another worker reclaimed
 			// the message: it will be published again (at-least-once).
+			p.metrics.ClaimLost()
 			p.logger.Info("Message %s: published but claim lost before completion (duplicate possible)", msg.ID)
 			return nil
 		}
 		return fmt.Errorf("failed to mark as processed: %w", err)
 	}
 
-	p.metrics.RecordProcessed(workerID)
 	p.logger.Debug("Successfully processed message %s (type: %s)", msg.ID, msg.EventType)
 	return nil
 }

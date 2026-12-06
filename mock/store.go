@@ -172,6 +172,26 @@ func (s *Store) Close() error {
 	return nil
 }
 
+// Backlog reports claimable messages (pending or failed past available_at).
+func (s *Store) Backlog(ctx context.Context) (int, time.Duration, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	now := time.Now()
+	pending := 0
+	var oldest time.Duration
+	for _, msg := range s.messages {
+		if (msg.Status == outbox.MessageStatusPending || msg.Status == outbox.MessageStatusFailed) &&
+			!msg.AvailableAt.After(now) {
+			pending++
+			if age := now.Sub(msg.CreatedAt); age > oldest {
+				oldest = age
+			}
+		}
+	}
+	return pending, oldest, nil
+}
+
 // GetAll returns all messages (helper for testing)
 func (s *Store) GetAll() []*outbox.Message {
 	s.mu.RLock()

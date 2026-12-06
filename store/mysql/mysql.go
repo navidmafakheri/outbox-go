@@ -326,6 +326,25 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// Backlog reports the number of claimable messages (pending or failed with
+// available_at reached) and the age of the oldest one.
+func (s *Store) Backlog(ctx context.Context) (int, time.Duration, error) {
+	query := fmt.Sprintf(`
+		SELECT COUNT(*), COALESCE(TIMESTAMPDIFF(MICROSECOND, MIN(created_at), NOW(6)), 0)
+		FROM %s
+		WHERE status IN (?, ?) AND available_at <= NOW(6)
+	`, s.tableName)
+
+	var pending int
+	var oldestMicros int64
+	if err := s.db.QueryRowContext(ctx, query,
+		outbox.MessageStatusPending, outbox.MessageStatusFailed,
+	).Scan(&pending, &oldestMicros); err != nil {
+		return 0, 0, fmt.Errorf("failed to query backlog: %w", err)
+	}
+	return pending, time.Duration(oldestMicros) * time.Microsecond, nil
+}
+
 func claimResult(res sql.Result) error {
 	affected, err := res.RowsAffected()
 	if err != nil {
