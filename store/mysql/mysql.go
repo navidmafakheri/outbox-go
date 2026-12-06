@@ -131,7 +131,7 @@ func (s *Store) save(ctx context.Context, exec executor, msg *outbox.Message) er
 // GetPending retrieves pending messages with limit
 func (s *Store) GetPending(ctx context.Context, limit int) ([]*outbox.Message, error) {
 	query := fmt.Sprintf(`
-		SELECT id, aggregate_id, event_type, payload, metadata, created_at, processed_at, 
+		SELECT id, aggregate_id, event_type, payload, metadata, created_at, processed_at, scheduled_at,
 		       status, retry_count, last_error
 		FROM %s
 		WHERE status = ? OR status = ?

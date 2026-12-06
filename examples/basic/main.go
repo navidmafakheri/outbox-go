@@ -91,7 +91,10 @@ func main() {
 		CreatedAt: time.Now(),
 	}
 
-	payload, _ := json.Marshal(event)
+	payload, err := json.Marshal(event)
+	if err != nil {
+		log.Fatalf("Failed to marshal event: %v", err)
+	}
 	msg := &outbox.Message{
 		AggregateID: event.UserID,
 		EventType:   "user.created",
@@ -142,7 +145,10 @@ func main() {
 		CreatedAt: time.Now(),
 	}
 
-	payload2, _ := json.Marshal(event2)
+	payload2, err := json.Marshal(event2)
+	if err != nil {
+		log.Fatalf("Failed to marshal event: %v", err)
+	}
 	msg2 := &outbox.Message{
 		AggregateID: event2.UserID,
 		EventType:   "user.created",
