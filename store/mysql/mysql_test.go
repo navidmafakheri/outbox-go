@@ -27,11 +27,6 @@ func setupTestDB(t *testing.T) *Store {
 }
 
 func cleanupTestDB(t *testing.T, store *Store) {
-	ctx := context.Background()
-	_, err := store.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+store.tableName)
-	if err != nil {
-		t.Errorf("Failed to cleanup: %v", err)
-	}
 	store.Close()
 }
 
@@ -86,10 +81,11 @@ func TestStore_MarkAsProcessed(t *testing.T) {
 		Status:      outbox.MessageStatusPending,
 	}
 
-	store.Save(ctx, msg)
+	if err := store.Save(ctx, msg); err != nil {
+		t.Fatalf("Failed to save message: %v", err)
+	}
 
-	err := store.MarkAsProcessed(ctx, msg.ID)
-	if err != nil {
+	if err := store.MarkAsProcessed(ctx, msg.ID); err != nil {
 		t.Fatalf("Failed to mark as processed: %v", err)
 	}
 
@@ -115,7 +111,9 @@ func TestStore_MarkAsFailed(t *testing.T) {
 		RetryCount:  0,
 	}
 
-	store.Save(ctx, msg)
+	if err := store.Save(ctx, msg); err != nil {
+		t.Fatalf("Failed to save message: %v", err)
+	}
 
 	testErr := outbox.ErrPublisherUnavailable
 	err := store.MarkAsFailed(ctx, msg.ID, testErr)
@@ -153,8 +151,12 @@ func TestStore_DeleteOlderThan(t *testing.T) {
 		CreatedAt:   time.Now().Add(-2 * time.Hour),
 		Status:      outbox.MessageStatusPending,
 	}
-	store.Save(ctx, oldMsg)
-	store.MarkAsProcessed(ctx, oldMsg.ID)
+	if err := store.Save(ctx, oldMsg); err != nil {
+		t.Fatalf("Failed to save old message: %v", err)
+	}
+	if err := store.MarkAsProcessed(ctx, oldMsg.ID); err != nil {
+		t.Fatalf("Failed to mark old message as processed: %v", err)
+	}
 
 	// Save a new message
 	newMsg := &outbox.Message{
@@ -165,8 +167,12 @@ func TestStore_DeleteOlderThan(t *testing.T) {
 		CreatedAt:   time.Now(),
 		Status:      outbox.MessageStatusPending,
 	}
-	store.Save(ctx, newMsg)
-	store.MarkAsProcessed(ctx, newMsg.ID)
+	if err := store.Save(ctx, newMsg); err != nil {
+		t.Fatalf("Failed to save new message: %v", err)
+	}
+	if err := store.MarkAsProcessed(ctx, newMsg.ID); err != nil {
+		t.Fatalf("Failed to mark new message as processed: %v", err)
+	}
 
 	// Delete messages older than 1 hour
 	err := store.DeleteOlderThan(ctx, 1*time.Hour)
