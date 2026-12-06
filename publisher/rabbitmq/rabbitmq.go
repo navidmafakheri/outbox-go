@@ -58,13 +58,13 @@ func (p *Publisher) connect() error {
 
 	channel, err := conn.Channel()
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return fmt.Errorf("failed to open channel: %w", err)
 	}
 
 	if err := channel.Confirm(false); err != nil {
-		channel.Close()
-		conn.Close()
+		_ = channel.Close()
+		_ = conn.Close()
 		return fmt.Errorf("failed to enable publisher confirms: %w", err)
 	}
 
@@ -81,8 +81,8 @@ func (p *Publisher) connect() error {
 		false, // no-wait
 		nil,
 	); err != nil {
-		channel.Close()
-		conn.Close()
+		_ = channel.Close()
+		_ = conn.Close()
 		return fmt.Errorf("failed to declare exchange: %w", err)
 	}
 
@@ -198,10 +198,10 @@ func (p *Publisher) drainSignals() {
 func (p *Publisher) reconnect() error {
 	p.mu.Lock()
 	if p.channel != nil {
-		p.channel.Close()
+		_ = p.channel.Close()
 	}
 	if p.conn != nil {
-		p.conn.Close()
+		_ = p.conn.Close()
 	}
 	p.channel = nil
 	p.conn = nil

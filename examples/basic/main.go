@@ -134,7 +134,7 @@ func main() {
 	_, err = tx.ExecContext(ctx, "INSERT INTO users (id, email, name) VALUES (?, ?, ?)",
 		"user-456", "jane@example.com", "Jane Smith")
 	if err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		log.Fatalf("Failed to insert user: %v", err)
 	}
 
@@ -161,7 +161,7 @@ func main() {
 	}
 
 	if err := outboxService.SaveInTx(ctx, tx, msg2); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		log.Fatalf("Failed to save message in transaction: %v", err)
 	}
 

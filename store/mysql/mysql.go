@@ -42,7 +42,7 @@ func NewStore(cfg *Config) (*Store, error) {
 	}
 
 	if err := db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
@@ -51,7 +51,7 @@ func NewStore(cfg *Config) (*Store, error) {
 		tableName = "outbox"
 	}
 	if !tableNamePattern.MatchString(tableName) {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("invalid table name %q", tableName)
 	}
 
@@ -223,13 +223,13 @@ func (s *Store) ClaimBatch(ctx context.Context, token string, limit int, lease t
 	for rows.Next() {
 		msg, err := scanMessage(rows)
 		if err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return nil, err
 		}
 		messages = append(messages, msg)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close()
 		return nil, err
 	}
 	if err := rows.Close(); err != nil {
