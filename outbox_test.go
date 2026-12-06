@@ -54,7 +54,7 @@ func TestProcessor_ProcessMessage(t *testing.T) {
 		Status:      outbox.MessageStatusPending,
 		CreatedAt:   time.Now(),
 	}
-	store.Save(context.Background(), msg)
+	_ = store.Save(context.Background(), msg)
 
 	// Set up the processor
 	config := &outbox.Config{
@@ -68,15 +68,14 @@ func TestProcessor_ProcessMessage(t *testing.T) {
 	proc := processor.NewProcessor(store, publisher, config)
 	ctx := context.Background()
 
-	err := proc.Start(ctx)
-	if err != nil {
+	if err := proc.Start(ctx); err != nil {
 		t.Fatalf("Failed to start processor: %v", err)
 	}
 
 	// Wait for the message to be processed
 	time.Sleep(500 * time.Millisecond)
 
-	proc.Stop()
+	_ = proc.Stop()
 
 	// Verify the message was published
 	published := publisher.GetPublished()
@@ -105,7 +104,7 @@ func TestProcessor_RetryOnFailure(t *testing.T) {
 		CreatedAt:   time.Now(),
 		RetryCount:  0,
 	}
-	store.Save(context.Background(), msg)
+	_ = store.Save(context.Background(), msg)
 
 	config := &outbox.Config{
 		PollInterval:    100 * time.Millisecond,
@@ -118,11 +117,13 @@ func TestProcessor_RetryOnFailure(t *testing.T) {
 
 	proc := processor.NewProcessor(store, publisher, config)
 	ctx := context.Background()
-	proc.Start(ctx)
+	if err := proc.Start(ctx); err != nil {
+		t.Fatalf("Failed to start processor: %v", err)
+	}
 
 	// Wait for several attempts
 	time.Sleep(500 * time.Millisecond)
-	proc.Stop()
+	_ = proc.Stop()
 
 	// Verify the retry count increased
 	all := store.GetAll()
@@ -151,7 +152,7 @@ func TestProcessor_MaxRetriesExceeded(t *testing.T) {
 		CreatedAt:   time.Now(),
 		RetryCount:  3, // Already retried 3 times
 	}
-	store.Save(context.Background(), msg)
+	_ = store.Save(context.Background(), msg)
 
 	config := &outbox.Config{
 		PollInterval:    100 * time.Millisecond,
@@ -163,10 +164,12 @@ func TestProcessor_MaxRetriesExceeded(t *testing.T) {
 
 	proc := processor.NewProcessor(store, publisher, config)
 	ctx := context.Background()
-	proc.Start(ctx)
+	if err := proc.Start(ctx); err != nil {
+		t.Fatalf("Failed to start processor: %v", err)
+	}
 
 	time.Sleep(300 * time.Millisecond)
-	proc.Stop()
+	_ = proc.Stop()
 
 	// Message should not be processed again (retry count stays 3)
 	all := store.GetAll()
