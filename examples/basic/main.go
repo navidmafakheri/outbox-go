@@ -59,9 +59,8 @@ func main() {
 	}
 	defer pub.Close()
 
-	// Create outbox service
-	outboxService := outbox.NewOutboxService(store, pub)
-	defer outboxService.Close()
+	// Create outbox service (write side: store only)
+	outboxService := outbox.NewOutboxService(store)
 
 	// Create and start processor
 	config := outbox.DefaultConfig()
@@ -72,10 +71,13 @@ func main() {
 	config.CleanupInterval = 10 * time.Minute
 	config.CleanupAfter = 1 * time.Hour
 
-	proc := processor.NewProcessor(store, pub, config)
+	proc, err := processor.NewProcessor(store, pub, config)
+	if err != nil {
+		log.Fatalf("Failed to create processor: %v", err)
+	}
 
-	// Set up metrics (NopMetrics by default; replace with custom implementation for real metrics)
-	proc.SetMetrics(&outbox.NopMetrics{})
+	// Metrics default to a no-op; implement outbox.Metrics to export them
+	// (e.g. to Prometheus). proc.SetMetrics(&MyMetrics{})
 
 	// Start processor in background
 	if err := proc.Start(ctx); err != nil {
@@ -118,22 +120,21 @@ func main() {
 	}
 	defer db.Close()
 
+	// Create the users table up front: DDL causes an implicit commit in
+	// MySQL, so it must not run inside the business transaction below.
+	if _, err := db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS users (id VARCHAR(255) PRIMARY KEY, email VARCHAR(255), name VARCHAR(255))"); err != nil {
+		log.Fatalf("Failed to create users table: %v", err)
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		log.Fatalf("Failed to begin transaction: %v", err)
 	}
 
-	// Simulate creating a user in the database
-	_, err = tx.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS users (id VARCHAR(255) PRIMARY KEY, email VARCHAR(255), name VARCHAR(255))")
-	if err != nil {
-		tx.Rollback()
-		log.Fatalf("Failed to create users table: %v", err)
-	}
-
 	_, err = tx.ExecContext(ctx, "INSERT INTO users (id, email, name) VALUES (?, ?, ?)",
 		"user-456", "jane@example.com", "Jane Smith")
 	if err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		log.Fatalf("Failed to insert user: %v", err)
 	}
 
@@ -160,7 +161,7 @@ func main() {
 	}
 
 	if err := outboxService.SaveInTx(ctx, tx, msg2); err != nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		log.Fatalf("Failed to save message in transaction: %v", err)
 	}
 

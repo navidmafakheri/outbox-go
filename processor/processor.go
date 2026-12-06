@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -17,10 +18,11 @@ type Processor struct {
 	config    *outbox.Config
 	logger    Logger
 	metrics   outbox.Metrics
-	stopCh    chan struct{}
-	wg        sync.WaitGroup
-	mu        sync.Mutex
-	running   bool
+
+	mu      sync.Mutex
+	running bool
+	stopCh  chan struct{}
+	wg      sync.WaitGroup
 }
 
 // Logger is a simple logging interface
@@ -45,10 +47,14 @@ func (l *DefaultLogger) Debug(msg string, args ...interface{}) {
 	log.Printf("[DEBUG] "+msg, args...)
 }
 
-// NewProcessor creates a new outbox processor
-func NewProcessor(store outbox.Store, publisher outbox.Publisher, config *outbox.Config) *Processor {
+// NewProcessor creates a new outbox processor. A nil config uses
+// DefaultConfig. The configuration is validated.
+func NewProcessor(store outbox.Store, publisher outbox.Publisher, config *outbox.Config) (*Processor, error) {
 	if config == nil {
 		config = outbox.DefaultConfig()
+	}
+	if err := config.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %v", outbox.ErrInvalidConfig, err)
 	}
 
 	return &Processor{
@@ -57,8 +63,7 @@ func NewProcessor(store outbox.Store, publisher outbox.Publisher, config *outbox
 		config:    config,
 		logger:    &DefaultLogger{},
 		metrics:   &outbox.NopMetrics{},
-		stopCh:    make(chan struct{}),
-	}
+	}, nil
 }
 
 // SetMetrics sets a custom metrics collector
@@ -75,7 +80,8 @@ func (p *Processor) SetLogger(logger Logger) {
 	p.logger = logger
 }
 
-// Start starts the processor
+// Start starts the processor. It is safe to call Start again after a
+// previous Stop; calling Start while running returns an error.
 func (p *Processor) Start(ctx context.Context) error {
 	p.mu.Lock()
 	if p.running {
@@ -83,17 +89,16 @@ func (p *Processor) Start(ctx context.Context) error {
 		return fmt.Errorf("processor already running")
 	}
 	p.running = true
+	p.stopCh = make(chan struct{})
 	p.mu.Unlock()
 
 	p.logger.Info("Starting outbox processor with %d workers", p.config.Workers)
 
-	// Start worker goroutines
 	for i := 0; i < p.config.Workers; i++ {
 		p.wg.Add(1)
 		go p.processLoop(ctx, i)
 	}
 
-	// Start cleanup goroutine
 	if p.config.CleanupInterval > 0 {
 		p.wg.Add(1)
 		go p.cleanupLoop(ctx)
@@ -102,7 +107,9 @@ func (p *Processor) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop stops the processor gracefully
+// Stop stops the processor gracefully. It is idempotent: calling Stop when
+// the processor is not running is a no-op. Workers finish the message they
+// are currently processing before exiting.
 func (p *Processor) Stop() error {
 	p.mu.Lock()
 	if !p.running {
@@ -110,13 +117,23 @@ func (p *Processor) Stop() error {
 		return nil
 	}
 	p.running = false
+	stopCh := p.stopCh
 	p.mu.Unlock()
 
 	p.logger.Info("Stopping outbox processor...")
-	close(p.stopCh)
+	close(stopCh)
 	p.wg.Wait()
 	p.logger.Info("Outbox processor stopped")
 	return nil
+}
+
+// Run starts the processor and blocks until ctx is canceled, then stops it.
+func (p *Processor) Run(ctx context.Context) error {
+	if err := p.Start(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return p.Stop()
 }
 
 func (p *Processor) processLoop(ctx context.Context, workerID int) {
@@ -136,7 +153,7 @@ func (p *Processor) processLoop(ctx context.Context, workerID int) {
 			p.logger.Debug("Worker %d stopping", workerID)
 			return
 		case <-ticker.C:
-			if err := p.processBatch(ctx, workerID); err != nil {
+			if err := p.processBatch(ctx, workerID); err != nil && !errors.Is(err, context.Canceled) {
 				p.logger.Error("Worker %d: error processing batch: %v", workerID, err)
 			}
 		}
@@ -144,80 +161,100 @@ func (p *Processor) processLoop(ctx context.Context, workerID int) {
 }
 
 func (p *Processor) processBatch(ctx context.Context, workerID int) error {
-	// Get pending messages
-	messages, err := p.store.GetPending(ctx, p.config.BatchSize)
-	if err != nil {
-		return fmt.Errorf("failed to get pending messages: %w", err)
-	}
+	// A unique token per claim: only this worker can complete or fail the
+	// messages it returns, and a stale token's updates are rejected.
+	token := fmt.Sprintf("w%d-%s", workerID, newToken())
 
+	messages, err := p.store.ClaimBatch(ctx, token, p.config.BatchSize, p.config.ClaimLease)
+	if err != nil {
+		return fmt.Errorf("failed to claim messages: %w", err)
+	}
 	if len(messages) == 0 {
+		p.observeBacklog(ctx)
 		return nil
 	}
 
-	p.logger.Debug("Worker %d: Processing batch of %d messages", workerID, len(messages))
+	p.logger.Debug("Worker %d: claimed batch of %d messages", workerID, len(messages))
 
-	// Process each message
 	for _, msg := range messages {
-		if err := p.processMessage(ctx, workerID, msg); err != nil {
-			p.logger.Error("Worker %d: Failed to process message %s: %v", workerID, msg.ID, err)
+		if err := p.processMessage(ctx, workerID, token, msg); err != nil {
+			p.logger.Error("Worker %d: failed to process message %s: %v", workerID, msg.ID, err)
 		}
 	}
 
 	return nil
 }
 
-func (p *Processor) processMessage(ctx context.Context, workerID int, msg *outbox.Message) error {
-	// Check if message is scheduled for the future
-	if msg.ScheduledAt != nil && msg.ScheduledAt.After(time.Now()) {
-		return nil
+// observeBacklog reports the claimable backlog and oldest-message age.
+func (p *Processor) observeBacklog(ctx context.Context) {
+	pending, oldest, err := p.store.Backlog(ctx)
+	if err != nil {
+		p.logger.Debug("Failed to observe backlog: %v", err)
+		return
 	}
+	p.metrics.ObserveBacklog(pending, oldest)
+}
 
-	// Check if max retries exceeded
-	if msg.RetryCount >= p.config.MaxRetries {
-		p.logger.Error("Message %s exceeded max retries (%d), skipping", msg.ID, p.config.MaxRetries)
-		return nil
-	}
+func (p *Processor) processMessage(ctx context.Context, workerID int, token string, msg *outbox.Message) error {
+	// Bound the publish so a hung broker can't stall the worker past the
+	// claim lease. The timeout is independent of the worker's ctx, which may
+	// be canceled at shutdown while we still want the attempt to finish.
+	pubCtx, cancel := context.WithTimeout(context.Background(), p.config.PublishTimeout)
+	defer cancel()
 
-	// Check if we need to delay retry
-	if msg.Status == outbox.MessageStatusFailed && msg.RetryCount > 0 {
-		// Simple linear backoff
-		delay := p.config.RetryDelay * time.Duration(msg.RetryCount)
-		if time.Since(msg.CreatedAt) < delay {
-			return nil
+	if err := p.publisher.Publish(pubCtx, msg); err != nil {
+		p.metrics.MessageFailed()
+
+		retryCount := msg.RetryCount + 1
+		dead := retryCount >= p.config.MaxRetries
+		retryAt := time.Now().Add(backoff(p.config.RetryDelay, retryCount))
+
+		if markErr := p.store.Fail(ctx, msg.ID, token, err, retryAt, dead); markErr != nil {
+			if errors.Is(markErr, outbox.ErrClaimLost) {
+				p.metrics.ClaimLost()
+				p.logger.Info("Message %s: claim lost while recording failure (reclaimed elsewhere)", msg.ID)
+			} else {
+				p.logger.Error("Failed to mark message %s as failed: %v", msg.ID, markErr)
+			}
 		}
-	}
-
-	// Mark as processing
-	if err := p.store.MarkAsProcessing(ctx, msg.ID); err != nil {
-		return fmt.Errorf("failed to mark as processing: %w", err)
-	}
-
-	// Publish message
-	if err := p.publisher.Publish(ctx, msg); err != nil {
-		// Record failed metric with worker ID
-		p.metrics.RecordFailed(workerID, err)
-		// Mark as failed
-		if markErr := p.store.MarkAsFailed(ctx, msg.ID, err); markErr != nil {
-			p.logger.Error("Failed to mark message %s as failed: %v", msg.ID, markErr)
+		if dead {
+			p.metrics.MessageDeadLettered()
+			p.logger.Error("Message %s exceeded max retries (%d), moved to dead", msg.ID, p.config.MaxRetries)
+		} else {
+			p.metrics.MessageRetried()
 		}
-		// Record retry metric for failed messages
-		p.metrics.RecordRetry()
 		return fmt.Errorf("failed to publish message: %w", err)
 	}
 
-	// Record published metric
-	p.metrics.RecordPublished()
+	p.metrics.MessagePublished()
 
-	// Mark as processed
-	if err := p.store.MarkAsProcessed(ctx, msg.ID); err != nil {
+	if err := p.store.Complete(ctx, msg.ID, token); err != nil {
+		if errors.Is(err, outbox.ErrClaimLost) {
+			// Published, but the claim expired and another worker reclaimed
+			// the message: it will be published again (at-least-once).
+			p.metrics.ClaimLost()
+			p.logger.Info("Message %s: published but claim lost before completion (duplicate possible)", msg.ID)
+			return nil
+		}
 		return fmt.Errorf("failed to mark as processed: %w", err)
 	}
 
-	// Record processed metric with worker ID
-	p.metrics.RecordProcessed(workerID)
-
 	p.logger.Debug("Successfully processed message %s (type: %s)", msg.ID, msg.EventType)
 	return nil
+}
+
+// backoff returns exponential backoff (base * 2^(retry-1)) capped at 15
+// minutes. Retry 1 waits base, retry 2 waits 2*base, and so on.
+func backoff(base time.Duration, retryCount int) time.Duration {
+	const maxBackoff = 15 * time.Minute
+	delay := base
+	for i := 1; i < retryCount; i++ {
+		delay *= 2
+		if delay >= maxBackoff {
+			return maxBackoff
+		}
+	}
+	return delay
 }
 
 func (p *Processor) cleanupLoop(ctx context.Context) {
@@ -237,24 +274,12 @@ func (p *Processor) cleanupLoop(ctx context.Context) {
 			p.logger.Debug("Cleanup goroutine stopping")
 			return
 		case <-ticker.C:
-			if err := p.cleanup(ctx); err != nil {
+			if p.config.CleanupAfter <= 0 {
+				continue
+			}
+			if err := p.store.DeleteOlderThan(ctx, p.config.CleanupAfter); err != nil {
 				p.logger.Error("Error during cleanup: %v", err)
 			}
 		}
 	}
-}
-
-func (p *Processor) cleanup(ctx context.Context) error {
-	if p.config.CleanupAfter <= 0 {
-		return nil
-	}
-
-	p.logger.Debug("Running cleanup for messages older than %s", p.config.CleanupAfter)
-
-	if err := p.store.DeleteOlderThan(ctx, p.config.CleanupAfter); err != nil {
-		return fmt.Errorf("failed to delete old messages: %w", err)
-	}
-
-	p.logger.Debug("Cleanup completed")
-	return nil
 }

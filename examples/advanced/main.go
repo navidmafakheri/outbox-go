@@ -77,7 +77,11 @@ func main() {
 	db.SetConnMaxLifetime(5 * time.Minute)
 
 	// Create the store
-	store := mysql.NewStoreWithDB(db, "outbox_advanced")
+	store, err := mysql.NewStoreWithDB(db, "outbox_advanced")
+	if err != nil {
+		logger.Error("Failed to create store: %v", err)
+		os.Exit(1)
+	}
 	defer store.Close()
 
 	ctx := context.Background()
@@ -101,9 +105,8 @@ func main() {
 	defer pub.Close()
 	logger.Info("RabbitMQ publisher initialized")
 
-	// Create the outbox service
-	outboxService := outbox.NewOutboxService(store, pub)
-	defer outboxService.Close()
+	// Create the outbox service (write side: store only)
+	outboxService := outbox.NewOutboxService(store)
 
 	// Processor config with a custom logger
 	config := &outbox.Config{
@@ -116,7 +119,11 @@ func main() {
 		Workers:         3,
 	}
 
-	proc := processor.NewProcessor(store, pub, config)
+	proc, err := processor.NewProcessor(store, pub, config)
+	if err != nil {
+		logger.Error("Failed to create processor: %v", err)
+		os.Exit(1)
+	}
 	proc.SetLogger(NewCustomLogger("PROCESSOR"))
 
 	if err := proc.Start(ctx); err != nil {

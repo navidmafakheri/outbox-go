@@ -24,6 +24,16 @@ type Config struct {
 
 	// Workers is the number of concurrent workers
 	Workers int
+
+	// ClaimLease is how long a claimed message may go without completion
+	// before another worker may reclaim it (crash recovery). Must exceed
+	// the worst-case publish duration.
+	ClaimLease time.Duration
+
+	// PublishTimeout bounds a single publish attempt. A publish that exceeds
+	// it is treated as a failure and retried. Must be less than ClaimLease so
+	// a slow publish does not let the claim expire mid-flight.
+	PublishTimeout time.Duration
 }
 
 // DefaultConfig returns a default configuration
@@ -36,22 +46,36 @@ func DefaultConfig() *Config {
 		CleanupInterval: 1 * time.Hour,
 		CleanupAfter:    24 * time.Hour,
 		Workers:         1,
+		ClaimLease:      60 * time.Second,
+		PublishTimeout:  30 * time.Second,
 	}
 }
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
 	if c.PollInterval <= 0 {
-		return ErrInvalidMessage
+		return ErrInvalidConfig
 	}
 	if c.BatchSize <= 0 {
-		return ErrInvalidMessage
+		return ErrInvalidConfig
 	}
 	if c.MaxRetries < 0 {
-		return ErrInvalidMessage
+		return ErrInvalidConfig
+	}
+	if c.RetryDelay <= 0 {
+		return ErrInvalidConfig
 	}
 	if c.Workers <= 0 {
-		return ErrInvalidMessage
+		return ErrInvalidConfig
+	}
+	if c.ClaimLease <= 0 {
+		return ErrInvalidConfig
+	}
+	if c.PublishTimeout <= 0 {
+		return ErrInvalidConfig
+	}
+	if c.PublishTimeout >= c.ClaimLease {
+		return ErrInvalidConfig
 	}
 	return nil
 }
